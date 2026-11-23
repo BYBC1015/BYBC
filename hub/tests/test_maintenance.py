@@ -142,6 +142,71 @@ def test_week_boundary_idempotency_carryover_and_no_false_feedback_closure(repo,
     assert feedback['status'] == 'new'
 
 
+def finish_blocked_maintenance(repo, team, at):
+    run = team['maintenance'].queue_week(team['project']['id'], at=at)
+    task_id, device_id = run['task_id'], team['connection']['id']
+    executions = ExecutionStore(repo)
+    receipt = executions.acquire(task_id, device_id, 'weekly-engineer-check')['execution']
+    fence = (task_id, device_id, receipt['generation'], receipt['run_key'])
+    executions.start(*fence)
+    executions.complete(*fence, status='blocked', summary='One verification remains open',
+                        body='Regression report for the completed engineering run', reflection={})
+    return run
+
+
+def test_new_week_after_recorded_block_preserves_original_work_and_feedback(repo, maintenance_team):
+    team = maintenance_team
+    monday = datetime(2026, 11, 2, 2, tzinfo=timezone.utc)
+    store, project = team['maintenance'], team['project']['id']
+    feedback = report(repo, team)
+    old = finish_blocked_maintenance(repo, team, monday)
+    task_before = repo.get_task(old['task_id'])
+    def receipts():
+        return [dict(row) for row in repo.connection.execute(
+            'SELECT * FROM hub_task_executions WHERE task_id=?', (old['task_id'],))]
+    receipt_before = receipts()
+    assert store.queue_week(project, at=monday + timedelta(days=1))['task_id'] == old['task_id']
+
+    next_week = monday + timedelta(weeks=3)
+    new = store.queue_week(project, at=next_week)
+    assert new['week_key'] == maintenance_week(next_week) and new['task_id'] != old['task_id']
+    assert store.queue_week(project, at=next_week)['task_id'] == new['task_id']
+    assert repo.get_task(old['task_id']) == task_before and receipts() == receipt_before
+    assert task_before['status'] == 'blocked' and receipt_before[0]['state'] == 'completed'
+    snapshot = json.loads(repo.connection.execute(
+        'SELECT snapshot_json FROM hub_maintenance_runs WHERE id=?', (new['id'],)).fetchone()[0])
+    assert snapshot['feedback'][0]['previous_task_id'] == old['task_id']
+    current = store.feedback(project, team['user']['id'])[0]
+    assert (current['id'], current['status'], current['linked_task_id']) == (feedback['id'], 'triaged', new['task_id'])
+    assert {event['task_id'] for event in current['events']} >= {old['task_id'], new['task_id']}
+    assert repo.connection.execute('SELECT COUNT(*) FROM hub_maintenance_runs').fetchone()[0] == 2
+
+
+@pytest.mark.parametrize('change', ['newer_uncertain', 'stale_version', 'missing_result', 'waiting', 'unclaimed_legacy'])
+def test_unsettled_block_still_holds_next_week(repo, maintenance_team, change):
+    team = maintenance_team
+    monday = datetime(2026, 11, 2, 2, tzinfo=timezone.utc)
+    old = finish_blocked_maintenance(repo, team, monday)
+    task = old['task_id']
+    with repo.connection as db:
+        if change == 'newer_uncertain':
+            db.execute("""INSERT INTO hub_task_executions
+                (task_id, generation, run_key, device_id, state, task_version, lease_until, created_at)
+                SELECT task_id, generation+1, 'newer-unknown', device_id, 'uncertain', task_version,
+                       lease_until, created_at FROM hub_task_executions WHERE task_id=?""", (task,))
+        elif change == 'stale_version':
+            db.execute('UPDATE tasks SET status_version=status_version+1 WHERE id=?', (task,))
+        elif change == 'missing_result':
+            db.execute('UPDATE hub_task_executions SET result_entry_id=NULL WHERE task_id=?', (task,))
+        elif change == 'waiting':
+            db.execute("UPDATE tasks SET coordination_state='waiting' WHERE id=?", (task,))
+        else:
+            db.execute('DELETE FROM hub_task_executions WHERE task_id=?', (task,))
+    carried = team['maintenance'].queue_week(team['project']['id'], at=monday+timedelta(weeks=1))
+    assert carried['task_id'] == task and carried['carryover']
+    assert repo.connection.execute('SELECT COUNT(*) FROM hub_maintenance_runs').fetchone()[0] == 1
+
+
 @pytest.mark.parametrize('unavailable', ['paused','unbound','disabled','foreign'])
 def test_maintenance_uses_real_available_identity_without_creating_agents(repo, maintenance_team, unavailable):
     data = maintenance_team
@@ -180,6 +245,28 @@ def test_maintenance_crash_after_dispatch_reuses_frozen_snapshot(repo, maintenan
     run = data['maintenance'].queue_week(data['project']['id'])
     assert run['task_id'] and not run['last_error'] and run['feedback_count'] == 1
     assert repo.connection.execute('SELECT COUNT(*) FROM hub_agent_dispatches').fetchone()[0] == 1
+
+
+def test_recovered_dispatch_does_not_reassign_feedback_closed_since_snapshot(repo, maintenance_team, monkeypatch):
+    team = maintenance_team
+    store, project = team['maintenance'], team['project']['id']
+    feedback_id = report(repo, team)['id']
+    dispatch = AgentStore.dispatch
+
+    def lose_ack(agent_store, *args, **kwargs):
+        dispatch(agent_store, *args, **kwargs)
+        raise RuntimeError('lost dispatch acknowledgement')
+
+    monkeypatch.setattr(AgentStore, 'dispatch', lose_ack)
+    with pytest.raises(RuntimeError):
+        store.queue_week(project)
+    store.set_status(project, feedback_id, 'closed', 'Reporter has withdrawn this item', user_id=team['user']['id'])
+    before = store.feedback(project, team['user']['id'])[0]
+    monkeypatch.setattr(AgentStore, 'dispatch', dispatch)
+    assert store.queue_week(project)['task_id']
+    after = store.feedback(project, team['user']['id'])[0]
+    assert before['status'] == after['status'] == 'closed'
+    assert after['linked_task_id'] is None and before['events'] == after['events']
 
 
 def test_concurrent_weekly_checks_dispatch_only_once(settings, repo, maintenance_team):

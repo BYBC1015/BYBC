@@ -15,6 +15,24 @@ STATUS_NAMES = {'new':'新反馈', 'triaged':'已安排排查', 'in_progress':'�
 TASK_NAMES = {'open':'排队等待执行', 'claimed':'已领取', 'in_progress':'执行中', 'blocked':'遇到阻碍',
               'review':'结果待复核', 'done':'任务已完成，反馈仍需验证', 'cancelled':'已取消'}
 
+# A blocked task can outlive the engineer process that posted its report.
+# Only an earlier week's matching final receipt releases the weekly slot.
+_ACTIVE_MAINTENANCE = """(
+    r.task_id IS NULL OR t.status IN ('open','claimed','in_progress') OR
+    (t.status='blocked' AND (
+        substr(r.week_key,1,8) >= :week OR NOT EXISTS (
+            SELECT 1 FROM hub_task_executions x
+            JOIN entries e ON e.id=x.result_entry_id AND e.task_id=t.id
+                AND e.project_id=t.project_id AND e.author_device_id=x.device_id AND e.deleted_at IS NULL
+            WHERE x.task_id=t.id AND x.generation=(
+                SELECT MAX(generation) FROM hub_task_executions WHERE task_id=t.id)
+              AND x.state='completed' AND x.completed_at IS NOT NULL AND length(x.result_digest)=64
+              AND x.task_version=t.status_version AND x.device_id=t.assigned_device_id
+              AND t.claimed_by_device_id IS NULL AND t.coordination_state='ready' AND t.wait_for_task_id IS NULL
+        )
+    ))
+)"""
+
 
 def stamp():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -307,6 +325,8 @@ class MaintenanceStore:
                     'reproduction':row['reproduction'][:400],'expected':row['expected'][:300],
                     'work':context.get('work',{}), 'server':context.get('server',{}),
                     'execution':context.get('execution',{}), 'excerpted':len(row['body'])>800 or len(row['reproduction'])>400 or len(row['expected'])>300}
+            if row['linked_task_id'] is not None:
+                item['previous_task_id'] = row['linked_task_id']
             size = len(json.dumps(item,ensure_ascii=False))
             if size > budget:
                 continue
@@ -316,7 +336,11 @@ class MaintenanceStore:
             substr(result_summary,1,300) AS result FROM tasks WHERE project_id=? AND status IN ('blocked','review') ORDER BY id DESC LIMIT 5''',(project_id,))]
         for record in recent:
             record['result'] = redact_diagnostics(record['result'],300)
-        return {'feedback':feedback,'recent_work':recent,'diagnostic_excerpt':redact_diagnostics(diagnostic_summary,1500),
+        snapshot = {}
+        if any('previous_task_id' in item for item in feedback):
+            snapshot['handoff'] = ('对延续反馈先查 previous_task_id 的报告和回执，只接续缺少的验证。'
+                                   '保留原任务、成果及执行代次。禁止重放既有制作任务或副作用不明的操作。')
+        return {**snapshot,'feedback':feedback,'recent_work':recent,'diagnostic_excerpt':redact_diagnostics(diagnostic_summary,1500),
                 'diagnostic_full':redact_diagnostics(diagnostic_summary,12000)}
 
     def queue_week(self, project_id, *, at=None, diagnostic_summary=''):
@@ -331,17 +355,17 @@ class MaintenanceStore:
             # acknowledgement just before the weekly boundary. Recover its
             # frozen request first instead of silently starting overlapping work.
             recovered = self._dispatch_run(dict(pending))
-            if recovered.get('task_status') in {'open','claimed','in_progress','blocked'}:
-                return {**recovered,'carryover':True,'requested_week':key}
+            if pending['week_key'] == key or recovered.get('disabled'):
+                return recovered
         # Freeze inputs before dispatch. If the process stops after dispatch,
         # retry uses the same snapshot/key and links the already-created task.
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             run = self.db.execute('SELECT * FROM hub_maintenance_runs WHERE project_id=? AND week_key=?',(project_id,key)).fetchone()
             if not run:
-                previous = self.db.execute('''SELECT r.id FROM hub_maintenance_runs r LEFT JOIN tasks t ON t.id=r.task_id
-                    WHERE r.project_id=? AND r.week_key!=? AND (r.task_id IS NULL OR t.status IN ('open','claimed','in_progress','blocked')) ORDER BY r.id DESC LIMIT 1''',
-                    (project_id,key)).fetchone()
+                previous = self.db.execute(f'''SELECT r.id FROM hub_maintenance_runs r LEFT JOIN tasks t ON t.id=r.task_id
+                    WHERE r.project_id=:project AND r.week_key!=:week AND {_ACTIVE_MAINTENANCE}
+                    ORDER BY r.id DESC LIMIT 1''', {'project':project_id,'week':key}).fetchone()
                 if previous:
                     return {**self.run(previous['id']),'carryover':True,'requested_week':key}
                 engineer = self.engineer(project_id)
@@ -390,7 +414,7 @@ class MaintenanceStore:
                 for feedback in snapshot['feedback']:
                     self.db.execute('INSERT OR IGNORE INTO hub_maintenance_feedback VALUES (?,?)',(run['id'],feedback['id']))
                     current = self.db.execute('SELECT status,linked_task_id FROM hub_feedback WHERE id=?',(feedback['id'],)).fetchone()
-                    if current and current['linked_task_id'] != task_id:
+                    if current and current['status'] in {'new','triaged','in_progress'} and current['linked_task_id'] != task_id:
                         state = 'triaged' if current['status']=='new' else current['status']
                         self.db.execute('UPDATE hub_feedback SET linked_task_id=?,status=?,updated_at=? WHERE id=?',(task_id,state,stamp(),feedback['id']))
                         self.db.execute('INSERT INTO hub_feedback_events(feedback_id,status,note,task_id,created_at) VALUES (?,?,?,?,?)',
@@ -442,9 +466,10 @@ class MaintenanceStore:
                     # Configuration may be fixed later; inventing an identity or
                     # rolling the observations back would both hide the issue.
                     return {'pending_signals':signals,'deferred':'engineer_unavailable'}
-                active = self.db.execute('''SELECT r.*,t.status AS task_status,t.description,t.assigned_agent_id,t.claimed_by_device_id
-                    FROM hub_maintenance_runs r JOIN tasks t ON t.id=r.task_id WHERE r.project_id=?
-                    AND t.status IN ('open','claimed','in_progress','blocked') ORDER BY r.id LIMIT 1''',(project_id,)).fetchone()
+                active = self.db.execute(f'''SELECT r.*,t.status AS task_status,t.description,t.assigned_agent_id,t.claimed_by_device_id
+                    FROM hub_maintenance_runs r JOIN tasks t ON t.id=r.task_id WHERE r.project_id=:project
+                    AND {_ACTIVE_MAINTENANCE} ORDER BY r.id LIMIT 1''',
+                    {'project':project_id,'week':maintenance_week(current)}).fetchone()
                 if active:
                     untouched = (active['task_status']=='open' and active['claimed_by_device_id'] is None
                         and active['assigned_agent_id']==engineer['id']

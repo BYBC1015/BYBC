@@ -11,7 +11,7 @@ from codex_hub.db import connect_database
 from codex_hub.maintenance import MaintenanceStore
 from codex_hub.maintenance_health import observe_health, pending_signals
 from codex_hub.repository import Repository
-from test_maintenance import maintenance_team
+from test_maintenance import finish_blocked_maintenance, maintenance_team
 
 
 NOW = datetime(2026, 10, 29, 15, 30, tzinfo=timezone.utc)
@@ -44,6 +44,23 @@ def repeated(repo, team, **kwargs):
 
 def samples(repo):
     return [dict(r) for r in repo.connection.execute('SELECT * FROM hub_maintenance_health_observations')]
+
+
+def test_health_evidence_follows_new_week_after_engineer_report(repo, maintenance_team):
+    team = maintenance_team
+    store, project = team['maintenance'], team['project']['id']
+    old = finish_blocked_maintenance(repo, team, NOW)
+    original = repo.get_task(old['task_id'])['description']
+    repeated(repo, team, blocked=True)
+    held = store.queue_health(project, at=NOW)
+    assert held['deferred'] == 'maintenance_in_progress' and held['task_id'] == old['task_id']
+    later = NOW + timedelta(weeks=1)
+    new = store.queue_week(project, at=later)
+    repeated(repo, team, blocked=True, at=later)
+    merged = store.queue_health(project, at=later)
+    assert merged['merged'] and merged['task_id'] == new['task_id'] != old['task_id']
+    assert repo.get_task(old['task_id'])['description'] == original
+    assert repo.connection.execute('SELECT COUNT(*) FROM hub_maintenance_runs').fetchone()[0] == 2
 
 
 def test_queued_weekly_receives_evidence_once_without_losing_requirements(repo, maintenance_team):
