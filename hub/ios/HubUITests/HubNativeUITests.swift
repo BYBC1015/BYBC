@@ -79,6 +79,7 @@ final class HubNativeUITests: XCTestCase {
 
     func testNativeTabsDetailsAndLocalBackWithoutWebView() {
         XCTAssertEqual(app.webViews.count, 0)
+        XCTAssertTrue(app.textFields["instant.composer"].waitForExistence(timeout: 5))
         capture("native-chat-portrait")
         app.tabBars.buttons["项目"].tap()
         capture("native-project-list")
@@ -107,6 +108,7 @@ final class HubNativeUITests: XCTestCase {
         XCTAssertEqual(app.webViews.count, 0)
     }
     func testOfflineDraftSurvivesTabsRelaunchAndLandscape() {
+        app.buttons["项目对话"].tap()
         let composer = app.textFields["chat.composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         composer.tap(); composer.typeText("Offline draft 42")
@@ -121,8 +123,8 @@ final class HubNativeUITests: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["工具箱"].isHittable)
         app.tabBars.buttons["工具箱"].tap()
         XCTAssertTrue(app.buttons["tool.library"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.tabBars.buttons["聊天"].isHittable)
-        app.tabBars.buttons["聊天"].tap()
+        XCTAssertTrue(app.tabBars.buttons["项目"].isHittable)
+        app.tabBars.buttons["项目"].tap()
         XCTAssertEqual(app.textFields["chat.composer"].value as? String, "Offline draft 42")
         capture("native-offline-draft-portrait")
         app.textFields["chat.composer"].tap()
@@ -142,12 +144,14 @@ final class HubNativeUITests: XCTestCase {
         app.terminate()
         app.launchEnvironment["HUB_RESET_FIXTURE"] = "0"
         app.launch()
+        app.buttons["项目对话"].tap()
         XCTAssertTrue(app.textFields["chat.composer"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.textFields["chat.composer"].value as? String, "Offline draft 42")
         XCTAssertTrue(app.staticTexts["离线 · 可继续查看和写草稿"].exists)
         XCTAssertEqual(app.webViews.count, 0)
     }
     func testRoomChangePreservesSeparateDrafts() {
+        app.buttons["项目对话"].tap()
         typeDraft("Existing room draft", evidence: "existing-room-input-before-navigation")
         app.buttons["切换对话"].tap()
         app.buttons["发起新对话"].tap()
@@ -159,10 +163,26 @@ final class HubNativeUITests: XCTestCase {
         XCTAssertEqual(app.textFields["chat.composer"].value as? String, "New room draft")
         capture("native-new-room-draft")
     }
+    func testInstantDraftIsIndependentAndColdLaunchStartsInInstantChat() {
+        let instant = app.textFields["instant.composer"]
+        XCTAssertTrue(instant.waitForExistence(timeout: 8))
+        instant.tap()
+        instant.typeText("Instant draft")
+        app.buttons["收起键盘"].tap()
+        app.buttons["项目对话"].tap()
+        XCTAssertTrue(app.textFields["chat.composer"].waitForExistence(timeout: 5))
+        XCTAssertNotEqual(app.textFields["chat.composer"].value as? String, "Instant draft")
+        app.terminate()
+        app.launchEnvironment["HUB_RESET_FIXTURE"] = "0"
+        app.launch()
+        XCTAssertTrue(instant.waitForExistence(timeout: 8))
+        XCTAssertEqual(instant.value as? String, "Instant draft")
+    }
     func testLandscapeAttachmentsPendingAndStatusRemainAccessible() {
         app.terminate()
         app.launchEnvironment["HUB_COMPOSER_DETAILS_FIXTURE"] = "1"
         app.launch()
+        app.buttons["项目对话"].tap()
         XCTAssertTrue(app.textFields["chat.composer"].waitForExistence(timeout: 8))
         XCUIDevice.shared.orientation = .landscapeLeft
         let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

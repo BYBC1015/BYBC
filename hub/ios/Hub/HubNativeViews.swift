@@ -21,21 +21,29 @@ private struct HubPickedFile: Transferable {
 struct HubNativeRoot: View {
     @ObservedObject var session: HubSession
     @State private var tab = 0
+    @State private var projectChat = false
     var body: some View {
         Group {
             if session.identity == nil { HubLoginView(session: session) }
             else {
                 TabView(selection: $tab) {
-                    NavigationStack { HubChatView(session: session) }.tabItem { Label("聊天", systemImage: "bubble.left.and.bubble.right") }.tag(0)
-                    NavigationStack { HubProjectsView(session: session, chat: { tab = 0 }) }.tabItem { Label("项目", systemImage: "square.grid.2x2") }.tag(1)
-                    NavigationStack { HubAgentsView(session: session, chat: { tab = 0 }) }.tabItem { Label("智能体", systemImage: "person.2") }.tag(2)
+                    NavigationStack {
+                        HubInstantView(session: session, selected: tab == 0)
+                            .toolbar { Button("项目对话") { tab = 1; projectChat = session.selectedProject != nil } }
+                    }.tabItem { Label("即时聊天", systemImage: "bubble.left.and.bubble.right") }.tag(0)
+                    NavigationStack {
+                        HubProjectsView(session: session, chat: { projectChat = true })
+                            .navigationDestination(isPresented: $projectChat) { HubChatView(session: session).id(session.selectionScope) }
+                    }.tabItem { Label("项目", systemImage: "square.grid.2x2") }.tag(1)
+                    NavigationStack { HubAgentsView(session: session, chat: { tab = 1; projectChat = true }) }.tabItem { Label("智能体", systemImage: "person.2") }.tag(2)
                     NavigationStack { HubTasksView(session: session) }.tabItem { Label("工作", systemImage: "checklist") }.tag(3)
                     NavigationStack { HubToolsView(session: session) }.tabItem { Label("工具箱", systemImage: "briefcase") }.tag(4)
                 }
-                .id(session.accountScope + "/" + session.selectionScope)
+                .id(session.accountScope)
             }
         }
         .tint(hubAccent).background(hubCanvas)
+        .onChange(of: session.identity?.user.id) { _, _ in tab = 0; projectChat = false }
         .alert("Hub 提示", isPresented: Binding(get: { session.errorMessage != nil }, set: { if !$0 { session.errorMessage = nil } })) {
             Button("知道了", role: .cancel) { session.errorMessage = nil }
         } message: { Text(session.errorMessage ?? "") }

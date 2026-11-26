@@ -1,6 +1,8 @@
-# BYBC Hub iOS 0.2.0 · build 3
+# BYBC Hub iOS 0.3.0 · build 4
 
 最低 iOS / iPadOS 17。应用使用安装包内的 SwiftUI 界面、TabView 和 NavigationStack，聊天、项目、智能体、工作详情及工具箱均为本机页面。URLSession 只同步 Hub API 1 的 JSON 数据与私有附件；要求服务器提供 `api/mobile`（Hub 2.12.0）。应用没有 WKWebView、网页历史、JavaScript 注入或失败后打开旧网页的路径。WebKit 仅用于首次迁移旧版登录 Cookie，不创建浏览器页面。
+
+手机普通启动和登录后默认显示独立的 SwiftUI 即时聊天。模型和思考强度沿用账号预设，可在输入框内切换。点击「项目对话」进入项目工作区。两种对话独立保存草稿。即时聊天需要 Hub 2.14.0 或更新版本。
 
 ## 本轮实现
 

@@ -32,7 +32,7 @@ final class HubTransport: @unchecked Sendable {
         var request = URLRequest(url: try endpoint(path, query: query))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("BYBCHubIOS/0.2.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("BYBCHubIOS/" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "native"), forHTTPHeaderField: "User-Agent")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         request.httpShouldHandleCookies = false
         if let cookies = HTTPCookieStorage.shared.cookies(for: request.url!), !cookies.isEmpty {
@@ -46,7 +46,15 @@ final class HubTransport: @unchecked Sendable {
         return try decode(data, response)
     }
     func post<T: Decodable>(_ path: String, body: [String: Any], csrf: String? = nil) async throws -> T {
-        var request = try request(path, method: "POST", csrf: csrf)
+        try await json(path, method: "POST", body: body, csrf: csrf)
+    }
+    func getIfPresent<T: Decodable>(_ path: String) async throws -> T? {
+        let (data, response) = try await perform(request(path))
+        if (response as? HTTPURLResponse)?.statusCode == 404 { return nil }
+        return try decode(data, response)
+    }
+    func json<T: Decodable>(_ path: String, method: String, body: [String: Any], csrf: String?) async throws -> T {
+        var request = try request(path, method: method, csrf: csrf)
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await perform(request)
