@@ -54,6 +54,7 @@ class Settings:
     kimi_api_key: str = field(default="", repr=False)
     kimi_base_url: str = "https://api.moonshot.cn/v1"
     kimi_model: str = "kimi-k3"
+    instant_openai_api_key: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -130,6 +131,7 @@ class Settings:
             server_ai_allow_custom_base_urls=_env_bool(
                 "CODEX_HUB_SERVER_AI_ALLOW_CUSTOM_BASE_URLS"
             ),
+            instant_openai_api_key=os.getenv("CODEX_HUB_OPENAI_API_KEY", "").strip(),
             deepseek_api_key=os.getenv("CODEX_HUB_DEEPSEEK_API_KEY", "").strip(),
             deepseek_base_url=os.getenv(
                 "CODEX_HUB_DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"

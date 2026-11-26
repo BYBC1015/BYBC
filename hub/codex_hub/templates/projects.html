@@ -1,5 +1,11 @@
 {% extends "base.html" %}
 {% block title %}项目 - Codex Hub{% endblock %}
+{% block extra_head %}
+  <link rel="stylesheet" href="{{ asset_path('/static/codex-reading.css') }}">
+  <link rel="stylesheet" href="{{ asset_path('/static/instant-chat.css') }}">
+  <script src="{{ asset_path('/static/codex-markdown.js') }}" defer></script>
+  <script src="{{ asset_path('/static/instant-chat.js') }}" defer></script>
+{% endblock %}
 {% block content %}
 <section class="page-head">
   <div>
@@ -7,6 +13,7 @@
     <p>继续对话，或开始一个新项目。</p>
   </div>
   <div class="page-actions">
+    {% include 'partials/instant_chat_entry.html' %}
     <span class="counter">{{ projects|length }} 个项目</span>
     <a class="button primary" href="#new-project">新建项目</a>
   </div>
@@ -57,4 +64,5 @@
     </form>
   </aside>
 </section>
+{% include 'partials/instant_chat.html' %}
 {% endblock %}

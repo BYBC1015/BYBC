@@ -1797,11 +1797,14 @@ class Repository:
     def count_server_ai_attempts_since(self, provider: str, since: str) -> int:
         row = self.connection.execute(
             """
-            SELECT COALESCE(SUM(attempts), 0) AS attempt_count
+            SELECT COALESCE(SUM(attempts), 0) + (
+                SELECT count(*) FROM hub_instant_turns
+                WHERE shared_key = 1 AND provider = :provider AND created_at >= :since
+            ) AS attempt_count
             FROM server_ai_jobs
-            WHERE provider = ? AND created_at >= ?
+            WHERE provider = :provider AND created_at >= :since
             """,
-            (provider.strip().casefold(), since),
+            {"provider": provider.strip().casefold(), "since": since},
         ).fetchone()
         return int(row["attempt_count"])
 

@@ -15,6 +15,12 @@
   let baselineHeight = window.innerHeight;
   let baselineWidth = window.innerWidth;
 
+  function keepComposerEnd() {
+    if (shell.dataset.wsCompactViewport === 'true' && composerRegion && (followComposerEnd || revealComposerEnd)) {
+      composerRegion.scrollTop = composerRegion.scrollHeight;
+    }
+  }
+
   function update() {
     frame = 0;
     if (!active) return;
@@ -51,9 +57,7 @@
     // Attachment strips and recovery notices can grow after focus changes.
     // Preserve access to input/send; do not pull a user away from notices they
     // deliberately scrolled up to read or act on.
-    if (compact && composerRegion && (followComposerEnd || revealComposerEnd)) {
-      composerRegion.scrollTop = composerRegion.scrollHeight;
-    }
+    keepComposerEnd();
     revealComposerEnd = false;
   }
   function queue() { if (active && !frame) frame = requestAnimationFrame(update); }
@@ -66,6 +70,9 @@
     queue();
   });
   document.addEventListener('focusout',queue);
+  composer?.addEventListener('change', event => {
+    if (event.target.matches('[data-ws-attachment-input]')) revealComposerEnd = true;
+  }, true);
   narrow.addEventListener('change',queue);
   composerRegion?.addEventListener('scroll',() => {
     followComposerEnd = composerRegion.scrollHeight - composerRegion.clientHeight - composerRegion.scrollTop < 24;
@@ -76,6 +83,8 @@
     if (records.some(record => record.target.matches?.('[data-ws-dispatch-error]:not([hidden])'))) {
       revealComposerEnd = true;
     }
+    // A newly visible attachment strip can displace Send before the next animation frame.
+    keepComposerEnd();
     queue();
   }).observe(composerRegion, {
     subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:['hidden']

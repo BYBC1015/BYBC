@@ -41,13 +41,13 @@ def positive(value, *, zero=False):
     return result
 
 
-async def object_body(request):
+async def object_body(request, *, max_bytes=128 * 1024):
     if request.headers.get('content-type', '').split(';')[0].strip() != 'application/json':
         raise HTTPException(415, '请使用 JSON 数据请求')
     raw = bytearray()
     async for chunk in request.stream():
         raw.extend(chunk)
-        if len(raw) > 128 * 1024:
+        if len(raw) > max_bytes:
             raise HTTPException(413, '请求内容过长')
     try:
         value = json.loads(raw)

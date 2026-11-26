@@ -480,3 +480,5 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
     initialize_task_board_schema(connection)
     from .completion_followups import initialize_completion_followups
     initialize_completion_followups(connection)
+    from .instant_chat import initialize_instant_chat
+    initialize_instant_chat(connection)

@@ -113,6 +113,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_settings_routes(app)
     from .model_service_routes import register_model_service_routes
     register_model_service_routes(app)
+    from .instant_chat_routes import register_instant_chat_routes
+    register_instant_chat_routes(app)
     return app
 
 

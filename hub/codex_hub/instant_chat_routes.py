@@ -1,0 +1,87 @@
+import asyncio
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+from .instant_chat import ChatError, InstantChat, identifier
+from .mobile_routes import object_body
+
+
+def register_instant_chat_routes(app):
+    from .main import csrf_token, get_repo, require_api_device, require_user, verify_csrf_token
+
+    chat = InstantChat(app.state.settings)
+    app.state.instant_chat = chat
+    app.router.add_event_handler('shutdown', chat.stop)
+
+    def private(data, status=200):
+        return JSONResponse(data, status_code=status, headers={'Cache-Control': 'private, no-store'})
+
+    @app.exception_handler(ChatError)
+    async def chat_error(request: Request, exc: ChatError):
+        return private({'detail': str(exc)}, exc.status)
+
+    async def mutation(request):
+        require_user(request)
+        verify_csrf_token(request, request.headers.get('x-csrf-token', ''))
+        data = await object_body(request)
+        return require_user(request), data
+
+    @app.get('/api/instant-chat')
+    def get_chat(request: Request, room: str | None = None):
+        user = require_user(request)
+        if room is not None:
+            identifier(room)
+        repo = get_repo(request)
+        return private({**chat.options(user,repo), **chat.transcript(repo, user, room),
+                        'viewer':user['id'],'csrf':csrf_token(request)})
+
+    @app.get('/api/instant-chat/preferences')
+    def get_preferences(request: Request):
+        user = require_user(request)
+        return private({**chat.options(user,get_repo(request)), 'viewer':user['id'],'csrf':csrf_token(request)})
+
+    @app.put('/api/instant-chat/preferences')
+    async def save_preferences(request: Request):
+        user, data = await mutation(request)
+        return private(chat.save_preferences(get_repo(request), user, data))
+
+    @app.post('/api/instant-chat/turns')
+    async def send(request: Request):
+        user, data = await mutation(request)
+        turn = chat.start(get_repo(request), user, data)
+        return private({'turn': turn}, 202 if turn['state'] == 'running' else 200)
+
+    @app.get('/api/instant-chat/turns/{key}')
+    def status(request: Request, key: str):
+        user = require_user(request)
+        return private({'turn': chat.turn(get_repo(request), user['id'], identifier(key))})
+
+    def trusted_device(request):
+        device = require_api_device(request)
+        if not chat.openai_device or chat.openai_device != device['id']:
+            raise ChatError(403, '此设备未绑定即时聊天。')
+        return device['id']
+
+    @app.post('/api/instant-chat/device/claim')
+    async def claim(request: Request):
+        trusted_device(request)
+        data = await object_body(request)
+        repo, device_id = get_repo(request), trusted_device(request)
+        capacity = data.get('capacity',True) is True
+        chat.wake.clear()
+        job = chat.device_claim(repo,device_id,capacity=capacity)
+        if not job and data.get('wait') is True:
+            try:
+                await asyncio.wait_for(chat.wake.wait(),timeout=8)
+            except asyncio.TimeoutError:
+                pass
+            job = chat.device_claim(repo,trusted_device(request),capacity=capacity)
+        return private({'job':job})
+
+    @app.post('/api/instant-chat/device/{turn_id}/update')
+    async def update(request: Request, turn_id: int):
+        trusted_device(request)
+        data = await object_body(request, max_bytes=270 * 1024)
+        chat.device_update(get_repo(request),trusted_device(request),turn_id,data)
+        return private({'received':True})

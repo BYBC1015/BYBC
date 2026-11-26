@@ -29,6 +29,7 @@
   <link rel="stylesheet" href="{{ asset_path('/static/reply-activity.css') }}">
   <link rel="stylesheet" href="{{ asset_path('/static/mobile-workspace.css') }}">
   <link rel="stylesheet" href="{{ asset_path('/static/toolbox.css') }}">
+  <link rel="stylesheet" href="{{ asset_path('/static/instant-chat.css') }}">
   <script src="{{ asset_path('/static/agent-workspace.js') }}" defer></script>
   <script src="{{ asset_path('/static/codex-markdown.js') }}" defer></script>
   <script src="{{ asset_path('/static/workspace-store.js') }}" defer></script>
@@ -39,6 +40,7 @@
   <script src="{{ asset_path('/static/reply-activity.js') }}" defer></script>
   <script src="{{ asset_path('/static/mobile-workspace.js') }}" defer></script>
   <script src="{{ asset_path('/static/toolbox.js') }}" defer></script>
+  <script src="{{ asset_path('/static/instant-chat.js') }}" defer></script>
 </head>
 <body class="workspace-screen hub-detail-screen">
   <a class="ws-skip" href="#ws-messages">跳到工作对话</a>
@@ -59,7 +61,7 @@
     </aside>
 
     <section class="ws-center" aria-label="工作对话"><button type="button" class="ws-new-messages" data-ws-new-messages hidden>有新消息 · 查看 ↓</button>
-      <header class="ws-chat-head"><button class="ws-icon ws-nav-open" type="button" data-ws-sidebar-open aria-label="打开工作导航" aria-expanded="false">☰</button><div class="ws-chat-title"><h1>{{ current_conversation.title if current_conversation else '新的工作' }}</h1><p class="ws-chat-subtitle">{% if current_conversation and participants %}<span class="ws-participant-stack" aria-hidden="true">{% for participant in participants[:3] %}{{ avatar(participant.id, 'ws-avatar-participant') }}{% endfor %}</span><span>{{ participants|map(attribute='name')|join('、') }}</span>{% else %}<span>{{ project.name }}</span>{% endif %}</p></div><div class="ws-head-actions"><a class="ws-head-feedback" href="{{ app_path('/projects/' ~ project.slug ~ '/feedback?kind=bug') }}" data-ws-feedback target="_blank" rel="noopener noreferrer" aria-label="反馈问题或建议（新页面）" title="反馈问题或建议，保留当前草稿"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v11H9l-4 4V5Z"/><path d="M9 9h6M9 12h4"/></svg><span>反馈</span></a><span class="ws-sync" data-ws-sync aria-live="polite">已同步</span><button class="ws-detail-toggle" type="button" data-ws-inspector-open aria-label="打开工作详情" aria-expanded="true"><span aria-hidden="true">◫</span><span>详情</span></button></div></header>
+      <header class="ws-chat-head"><button class="ws-icon ws-nav-open" type="button" data-ws-sidebar-open aria-label="打开工作导航" aria-expanded="false">☰</button><div class="ws-chat-title"><h1>{{ current_conversation.title if current_conversation else '新的工作' }}</h1><p class="ws-chat-subtitle">{% if current_conversation and participants %}<span class="ws-participant-stack" aria-hidden="true">{% for participant in participants[:3] %}{{ avatar(participant.id, 'ws-avatar-participant') }}{% endfor %}</span><span>{{ participants|map(attribute='name')|join('、') }}</span>{% else %}<span>{{ project.name }}</span>{% endif %}</p></div><div class="ws-head-actions">{% include 'partials/instant_chat_entry.html' %}<a class="ws-head-feedback" href="{{ app_path('/projects/' ~ project.slug ~ '/feedback?kind=bug') }}" data-ws-feedback target="_blank" rel="noopener noreferrer" aria-label="反馈问题或建议（新页面）" title="反馈问题或建议，保留当前草稿"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v11H9l-4 4V5Z"/><path d="M9 9h6M9 12h4"/></svg><span>反馈</span></a><span class="ws-sync" data-ws-sync aria-live="polite">已同步</span><button class="ws-detail-toggle" type="button" data-ws-inspector-open aria-label="打开工作详情" aria-expanded="true"><span aria-hidden="true">◫</span><span>详情</span></button></div></header>
       <div class="ws-messages" id="ws-messages" data-ws-scroll tabindex="-1">
         <div class="ws-message-feed" data-ws-live>
         {% if current_conversation %}
@@ -128,6 +130,7 @@
     <div class="ws-toolbox-actions"><button type="button" data-ws-toolbox-retry hidden>重新打开工具箱</button><a href="{{ app_path('/downloads') }}" target="_blank" rel="noopener noreferrer">获取 Windows 桌面版 <span aria-hidden="true">↗</span></a></div>
   </dialog>
   {% include "partials/agent_workspace.html" %}
+  {% include "partials/instant_chat.html" %}
 </body>
 </html>
 

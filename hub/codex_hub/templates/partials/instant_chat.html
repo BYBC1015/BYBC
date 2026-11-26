@@ -1,0 +1,47 @@
+<dialog class="ic-dialog" id="ic-chat" aria-labelledby="ic-title" data-api="{{ app_path('/api/instant-chat') }}" data-csrf="{{ csrf_token }}" data-user="{{ user.id }}">
+  <header class="ic-head">
+    <h2 id="ic-title">即时聊天</h2>
+    <button type="button" class="ic-quiet" data-ic-settings>预设</button>
+    <button type="button" class="ic-quiet" id="ic-close" aria-label="关闭即时聊天">✕</button>
+  </header>
+  <section class="ic-feed" id="ic-feed" aria-label="对话记录" tabindex="0">
+    <p id="ic-empty" class="ic-empty">想聊点什么？</p>
+    <div id="ic-turns"></div>
+  </section>
+  <form id="ic-compose" class="ic-compose">
+    <p id="ic-status" class="ic-status" role="status" hidden></p>
+    <button id="ic-recover" type="button" class="ic-quiet" hidden>重新连接</button>
+    <label class="ic-sr" for="ic-text">消息</label>
+    <textarea id="ic-text" rows="2" maxlength="8000" placeholder="发消息…" autofocus></textarea>
+    <div class="ic-tools">
+      <button type="button" id="ic-model" class="ic-model" aria-expanded="false" aria-controls="ic-picker">当前模型 ▾</button>
+      <button type="submit" id="ic-send" class="ic-send" aria-label="发送消息" disabled>↑</button>
+    </div>
+    <div id="ic-picker" class="ic-picker" role="group" aria-label="切换当前模型" hidden>
+      <strong id="ic-choice-label">本次对话的模型</strong>
+      <div id="ic-choice" class="ic-choices" role="group" aria-labelledby="ic-choice-label"></div>
+      <strong id="ic-effort-label">思考强度</strong>
+      <div id="ic-effort" class="ic-strengths" role="group" aria-labelledby="ic-effort-label"></div>
+      <p>下一条消息会连同最近的对话发给所选模型。</p>
+      <button type="button" id="ic-picked" class="ic-quiet">完成</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="ic-settings-dialog" id="ic-settings" aria-labelledby="ic-settings-title">
+  <header class="ic-head">
+    <h2 id="ic-settings-title">即时聊天预设</h2>
+    <button type="button" class="ic-quiet" id="ic-settings-close" aria-label="关闭聊天预设">✕</button>
+  </header>
+  <form id="ic-prefs" class="ic-prefs">
+    <label for="ic-default">默认 API 与模型</label>
+    <select id="ic-default" required></select>
+    <label for="ic-default-effort" id="ic-default-effort-label">默认思考强度</label>
+    <select id="ic-default-effort"></select>
+    <label for="ic-key" id="ic-key-label">个人 API 密钥</label>
+    <input id="ic-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="输入或更换密钥">
+    <p id="ic-key-status" class="ic-note"></p>
+    <label id="ic-clear-label" class="ic-check" hidden><input id="ic-clear" type="checkbox">移除此服务的个人密钥</label>
+    <p id="ic-prefs-status" role="status" class="ic-status" hidden></p>
+    <button type="submit" id="ic-save" class="ic-save" disabled>保存预设</button>
+  </form>
+</dialog>

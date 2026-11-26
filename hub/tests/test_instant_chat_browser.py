@@ -1,0 +1,121 @@
+import json
+
+import httpx
+import pytest
+
+from codex_hub.instant_chat import InstantChat
+from test_instant_chat import streamed
+from test_mobile_composer_browser import live_hub  # noqa: F401
+from test_workspace_shell_browser import login_page
+from test_workspace_product_ui_browser import VISUAL_VIEWPORT
+from workspace_fixture import seed_workspace
+
+pw = pytest.importorskip('playwright.sync_api')
+
+
+@pytest.fixture
+def chat_server(monkeypatch, request):
+    calls = []
+    original = InstantChat.__init__
+    def respond(upstream):
+        calls.append(json.loads(upstream.content))
+        return streamed('已记住' if len(calls)==1 else '四月')
+    def setup(self, settings):
+        original(self, settings, transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(InstantChat, '__init__', setup)
+    return request.getfixturevalue('live_hub'), calls
+
+
+@pytest.mark.parametrize('width,homepage', [(1440,'/projects'), (390,'/projects?list=1')])
+def test_open_chat_directly_and_switch_in_composer(chat_server, repo, width, homepage):
+    base, calls = chat_server
+    seed_workspace(repo, room_messages=1)
+    with pw.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page(viewport={'width':width,'height':820})
+        if width < 600: page.add_init_script(VISUAL_VIEWPORT)
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        try:
+            login_page(page,base)
+            page.goto(base+homepage)
+            entry = page.get_by_role('button', name='即时聊天', exact=True)
+            expect = pw.expect
+            expect(entry).to_be_visible()
+            url = page.url
+            for choice in ['deepseek','gpt-6.2-astra']:
+                page.get_by_role('button',name='即时聊天预设',exact=True).click()
+                expect(page.locator('#ic-save')).to_be_enabled()
+                page.locator('#ic-default').select_option(choice)
+                if choice != 'deepseek': page.locator('#ic-default-effort').select_option('max')
+                page.locator('#ic-key').fill('fixture-only')
+                page.locator('#ic-save').click()
+                expect(page.locator('#ic-settings')).to_be_hidden()
+            entry.click()
+            expect(page.locator('#ic-text')).to_be_focused()
+            expect(page.locator('#ic-picker')).to_be_hidden()
+            expect(page.locator('#ic-model')).to_have_text('GPT-6.2 Astra Max ▾')
+            if width < 600:
+                page.evaluate('window.__setViewport({height:350,offsetTop:14})')
+                assert page.locator('#ic-send').evaluate('el=>el.getBoundingClientRect().bottom<=364')
+                page.evaluate('window.__setViewport({height:820,offsetTop:0})')
+            page.locator('#ic-text').fill('记住四月')
+            page.locator('#ic-send').click()
+            expect(page.locator('.ic-answer')).to_have_text('已记住')
+            page.locator('#ic-text').fill('刚才说的是哪个月？')
+            page.locator('#ic-model').click()
+            page.locator('#ic-choice [data-choice=deepseek]').click()
+            expect(page.locator('#ic-picker')).to_be_hidden()
+            expect(page.locator('#ic-text')).to_have_value('刚才说的是哪个月？')
+            page.locator('#ic-send').click()
+            expect(page.locator('.ic-answer').last).to_have_text('四月')
+            assert len(calls)==2 and calls[1]['messages'][0]['content']=='记住四月'
+            assert page.url==url
+            assert page.locator('#ic-chat').evaluate('el => el.scrollWidth <= el.clientWidth+1 && el.getBoundingClientRect().right <= innerWidth+1')
+            page.locator('#ic-text').fill('保留草稿')
+            page.locator('#ic-close').click()
+            page.reload()
+            entry.click()
+            expect(page.locator('#ic-text')).to_have_value('保留草稿')
+            expect(page.locator('.ic-answer')).to_have_count(2)
+            expect(page.locator('#ic-model')).to_have_text('DeepSeek V4 Pro ▾')
+            assert page.request.get(base+'/api/instant-chat/preferences').json()['default_choice']=='gpt-6.2-astra'
+            assert 'fixture-only' not in page.evaluate('JSON.stringify(sessionStorage)')
+            assert not errors
+        finally:
+            browser.close()
+
+
+def test_lost_send_response_recovers_without_second_model_call(chat_server, repo):
+    base, calls = chat_server
+    seed_workspace(repo, room_messages=1)
+    with pw.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page()
+        try:
+            login_page(page,base)
+            page.get_by_role('button', name='即时聊天预设', exact=True).click()
+            pw.expect(page.locator('#ic-save')).to_be_enabled()
+            page.locator('#ic-key').fill('fixture-only')
+            page.locator('#ic-save').click()
+            pw.expect(page.locator('#ic-settings')).to_be_hidden()
+            page.get_by_role('button', name='即时聊天', exact=True).click()
+            # A tab can remain open while another login rotates its session token.
+            pw.expect(page.locator('#ic-model')).to_be_enabled()
+            page.locator('#ic-chat').evaluate("el=>el.dataset.csrf='stale-token'")
+            def lose_receipt(route):
+                response=route.fetch()
+                if response.status==403:
+                    route.fulfill(response=response)
+                    return
+                assert response.status in (200,202)
+                route.abort('connectionreset')
+            page.route('**/api/instant-chat/turns', lose_receipt)
+            page.locator('#ic-text').fill('重连时保留这句话')
+            page.locator('#ic-send').click()
+            pw.expect(page.locator('.ic-answer')).to_have_text('已记住')
+            assert len(calls)==1
+            pw.expect(page.locator('.ic-question')).to_have_count(1)
+            pw.expect(page.locator('#ic-text')).to_have_value('')
+        finally:
+            browser.close()
