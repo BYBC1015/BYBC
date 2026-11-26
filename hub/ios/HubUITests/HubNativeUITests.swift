@@ -48,6 +48,7 @@ final class HubNativeUITests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["chat.dismiss-keyboard"].waitForExistence(timeout: 5))
         waitForStablePortrait(keyboard: true)
         composer.typeText(text)
         capture(evidence)
@@ -109,13 +110,13 @@ final class HubNativeUITests: XCTestCase {
     }
     func testOfflineDraftSurvivesTabsRelaunchAndLandscape() {
         app.buttons["项目对话"].tap()
-        let composer = app.textFields["chat.composer"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        composer.tap(); composer.typeText("Offline draft 42")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        typeDraft("Offline draft 42", evidence: "offline-draft-before-changing-tabs")
         // Use the visible native control, never tap a tab through the keyboard.
         XCTAssertTrue(app.scrollViews["chat.messages"].exists)
         let dismiss = app.buttons["chat.dismiss-keyboard"]
+        let banner = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            .descendants(matching: .any).matching(identifier: "NotificationShortLookView").firstMatch
+        if banner.exists { XCTAssertTrue(banner.waitForNonExistence(timeout: 15)) }
         XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
         XCTAssertTrue(dismiss.isHittable)
         dismiss.tap()
