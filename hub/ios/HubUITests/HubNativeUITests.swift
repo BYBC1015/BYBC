@@ -51,8 +51,10 @@ final class HubNativeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["chat.dismiss-keyboard"].waitForExistence(timeout: 5))
         waitForStablePortrait(keyboard: true)
         composer.typeText(text)
+        let completeValue = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: composer)
+        let result = XCTWaiter.wait(for: [completeValue], timeout: 15)
         capture(evidence)
-        XCTAssertEqual(composer.value as? String, text, "Verify all input reached the native field before testing persistence")
+        XCTAssertEqual(result, .completed, "Native keyboard input must reach the editor before testing persistence. Current value: \(composer.value ?? "")")
     }
     private func waitForStableLandscape() {
         let deadline = Date().addingTimeInterval(12)
