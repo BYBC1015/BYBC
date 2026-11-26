@@ -3,7 +3,7 @@
 {% block content %}
 <section class="page-head">
   <div>
-    <a class="back-link" href="{{ app_path('/projects') }}">返回项目</a>
+    <a class="back-link" href="{{ app_path('/projects?list=1' if phone_client else '/projects') }}">返回项目</a>
     <h1>设备收件箱</h1>
     <p>按设备查看任务提醒。设备分组只负责提醒，最终参与仍以项目白名单为准。</p>
   </div>

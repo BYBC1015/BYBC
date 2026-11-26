@@ -16,7 +16,7 @@
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     {% set current_path = request.url.path %}
     <header class="topbar" data-site-header>
-      <a class="brand" href="{{ app_path('/projects') }}">
+      <a class="brand" href="{{ app_path('/projects?list=1' if phone_client else '/projects') }}">
         <img class="brand-logo" src="{{ asset_path('/static/assets/codex-owl-logo-lite-20260708.png') }}" width="192" height="191" alt="">
         <span>Codex Hub</span>
       </a>
@@ -24,7 +24,7 @@
         <span aria-hidden="true">☰</span>
       </button>
       <nav id="primary-navigation" class="nav" aria-label="主导航" data-primary-navigation>
-        <a href="{{ app_path('/projects') }}"{% if current_path.startswith('/projects') %} aria-current="page"{% endif %}>项目</a>
+        <a href="{{ app_path('/projects?list=1' if phone_client else '/projects') }}"{% if current_path.startswith('/projects') %} aria-current="page"{% endif %}>项目</a>
         <a href="{{ app_path('/inbox') }}"{% if current_path == '/inbox' or (current_path.startswith('/devices/') and current_path.endswith('/inbox')) %} aria-current="page"{% endif %}>设备收件箱</a>
         <a href="{{ app_path('/devices') }}"{% if current_path in ['/devices', '/admin/devices'] %} aria-current="page"{% endif %}>设备</a>
         <a href="{{ app_path('/downloads') }}"{% if current_path.startswith('/downloads') %} aria-current="page"{% endif %}>下载应用</a>

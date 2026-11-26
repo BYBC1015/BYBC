@@ -35,6 +35,13 @@ public final class NativeStateCheck {
     public static void main(String[] args) {
         NativeHubState s=state(); NativeHubState.Ticket old=s.ticket();
         switch(args[0]) {
+            case "instant_landing":
+                NativeHubState fresh=new NativeHubState();fresh.identify(s.endpoint,s.userId,s.sessionKey);
+                yes(fresh.screen==NativeHubState.Screen.INSTANT,"cold start opens independent instant chat");
+                fresh.room("production",18);fresh.open(NativeHubState.Screen.INSTANT);
+                yes(fresh.project.equals("production")&&fresh.conversation==18,"instant home keeps the selected project context");
+                yes(fresh.back()&&fresh.screen==NativeHubState.Screen.CHAT,"back returns to the explicit project conversation");
+                fresh.signOut();yes(fresh.screen==NativeHubState.Screen.INSTANT,"another login starts at instant home");break;
             case "same_identity":
                 long epoch=s.authEpoch;long nav=s.navigation;
                 s.identify(s.endpoint,s.userId,s.sessionKey);
@@ -163,7 +170,7 @@ public final class NativeStateCheck {
     return java, target
 
 
-@pytest.mark.parametrize('case', ['same_identity', 'account', 'session', 'endpoint', 'room',
+@pytest.mark.parametrize('case', ['instant_landing', 'same_identity', 'account', 'session', 'endpoint', 'room',
                                   'project', 'tabs', 'back_stack', 'repeat_navigation', 'recreation', 'history_bound', 'pending_room', 'quiet_progress', 'quiet_truth_table', 'logout', 'scope', 'keys',
                                   'cookie_rotation', 'cookie_delete', 'cookie_scope'])
 def test_native_state_behaviour(native_state_harness, case):

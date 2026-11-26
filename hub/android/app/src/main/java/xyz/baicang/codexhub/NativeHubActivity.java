@@ -87,6 +87,7 @@ public final class NativeHubActivity extends Activity {
     private NativeHubState.Ticket pickerTicket;
     private HubFileDownload.Result pendingSave;
     private AlertDialog modelDialog;
+    private NativeInstantChat instant;
     private final ArrayList<Uri> incomingShares=new ArrayList<>();
     private final Runnable poll=new Runnable(){public void run(){
         if(!foreground||destroyed)return;
@@ -109,7 +110,7 @@ public final class NativeHubActivity extends Activity {
         }
         if(!cookie.isEmpty()&&auth.optString("cookie_digest").equals(NativeHubState.digest(cookie))&&auth.optLong("user_id")>0) {
             state.identify(state.endpoint,auth.optString("user_id"),auth.optString("session_key"));
-            username=auth.optString("username");csrf=auth.optString("csrf_token");restoreLocation();
+            username=auth.optString("username");csrf=auth.optString("csrf_token");restoreLocation(saved!=null);
         }
         createFrame();
         stopService(new Intent(this,HubNotificationService.class));
@@ -117,7 +118,7 @@ public final class NativeHubActivity extends Activity {
         collectIncoming(getIntent());refreshSession();
     }
 
-    @Override protected void onResume(){super.onResume();foreground=true;HubNotificationService.setAppInForeground(true);main.removeCallbacks(poll);main.postDelayed(poll,1200);}
+    @Override protected void onResume(){super.onResume();foreground=true;HubNotificationService.setAppInForeground(true);main.removeCallbacks(poll);main.postDelayed(poll,1200);if(instant!=null)instant.refresh();}
     @Override protected void onPause(){foreground=false;HubNotificationService.setAppInForeground(false);main.removeCallbacks(poll);saveComposer();rememberPage();if(!state.userId.isEmpty())store.rememberLocation(state);super.onPause();}
     @Override protected void onDestroy(){destroyed=true;if(modelDialog!=null)modelDialog.dismiss();main.removeCallbacksAndMessages(null);network.shutdownNow();files.shutdownNow();store.close();super.onDestroy();}
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);collectIncoming(intent);}
@@ -143,7 +144,7 @@ public final class NativeHubActivity extends Activity {
             return insets.consumeSystemWindowInsets();
         });
     }
-    private void restoreLocation(){JSONObject saved=store.read("location:"+state.userScope());state.project=saved.optString("project");state.conversation=saved.optLong("conversation");state.restoreNavigation(saved.optString("navigation"));}
+    private void restoreLocation(boolean restoreScreen){JSONObject saved=store.read("location:"+state.userScope());state.project=saved.optString("project");state.conversation=saved.optLong("conversation");if(restoreScreen)state.restoreNavigation(saved.optString("navigation"));}
     private JSONObject cached(String key){JSONObject value=store.cache(state.cacheScope(),key);return value==null?new JSONObject():value;}
     private String workspaceKey(){return "workspace:"+state.project+":"+state.conversation;}
     private JSONObject workspace(){return cached(workspaceKey());}
@@ -158,9 +159,11 @@ public final class NativeHubActivity extends Activity {
         JSONObject user=reply.body.getJSONObject("user");String key=reply.body.getString("session_key");
         if(reply.body.optInt("api_version")!=1||user.optLong("id")<=0||key.isEmpty())throw new Exception("客户端接口版本暂不兼容");
         cookie=NativeHubCookies.update(cookie,reply.cookies);
+        boolean newIdentity=!state.userId.equals(user.optString("id"))||!state.sessionKey.equals(key);
         state.identify(state.endpoint,user.optString("id"),key);username=user.optString("username");csrf=reply.body.getString("csrf_token");
-        rememberIdentity();if(state.project.isEmpty()&&state.screen==NativeHubState.Screen.CHAT)restoreLocation();online=true;connectionText="已连接 · 本地界面";
-        renderShell();warmCache();refreshProjects(true);refreshCurrent(true);
+        rememberIdentity();if(newIdentity)restoreLocation(false);online=true;connectionText="已连接 · 本地界面";
+        if(!newIdentity&&instant!=null&&state.screen==NativeHubState.Screen.INSTANT){instant.connected(csrf);}
+        else {renderShell();warmCache();if(state.screen!=NativeHubState.Screen.INSTANT)refreshProjects(true);refreshCurrent(true);}
         String pendingKey="pending-link:"+NativeHubState.digest(state.endpoint),link=store.read(pendingKey).optString("url");if(!link.isEmpty()){store.remove(pendingKey);routeIntent(link);}
         if(fixtureBase.isEmpty())try{Intent service=new Intent(this,HubNotificationService.class);if(Build.VERSION.SDK_INT>=26)startForegroundService(service);else startService(service);}catch(RuntimeException ignored){}
     }
@@ -191,6 +194,7 @@ public final class NativeHubActivity extends Activity {
     }
 
     private void renderLogin() {
+        instant=null;
         composer=null;root.removeAllViews();header=null;navigation=null;page=null;
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout body=column();body.setGravity(Gravity.CENTER_VERTICAL);body.setPadding(dp(28),dp(28),dp(28),dp(28));scroll.addView(body);
         ImageView owl=new ImageView(this);owl.setImageResource(xyz.baicang.codexhub.R.drawable.codex_owl_logo);body.addView(owl,new LinearLayout.LayoutParams(dp(60),dp(60)));
@@ -204,14 +208,14 @@ public final class NativeHubActivity extends Activity {
 
     private void renderShell() {
         if(state.userId.isEmpty()){renderLogin();return;}
-        saveComposer();composer=null;feed=null;messagesScroll=null;root.removeAllViews();
+        saveComposer();composer=null;feed=null;messagesScroll=null;instant=null;chatContext=null;root.removeAllViews();
         header=column();header.setPadding(dp(18),dp(9),dp(12),dp(9));
         LinearLayout heading=row();ImageView owl=new ImageView(this);owl.setImageResource(xyz.baicang.codexhub.R.drawable.codex_owl_logo);heading.addView(owl,new LinearLayout.LayoutParams(dp(34),dp(34)));
         LinearLayout names=column();titleLabel=text("BYBC Hub",20,TEXT,true);names.addView(titleLabel);connectionLabel=text(connectionText,11,MUTED,false);names.addView(connectionLabel);LinearLayout.LayoutParams nameLayout=new LinearLayout.LayoutParams(0,-2,1);nameLayout.leftMargin=dp(10);heading.addView(names,nameLayout);
         heading.addView(iconButton("↻","刷新当前内容",()->refreshCurrent(true)));heading.addView(iconButton("⚙","设置",()->navigate(NativeHubState.Screen.SETTINGS)));header.addView(heading);root.addView(header);
         page=new FrameLayout(this);root.addView(page,new LinearLayout.LayoutParams(-1,0,1));
         navigation=row();navigation.setPadding(dp(7),dp(5),dp(7),dp(7));navigation.setBackgroundColor(PANEL);
-        String[] labels={"对话","项目","智能体","任务","工具箱"};NativeHubState.Screen[] screens={NativeHubState.Screen.CHAT,NativeHubState.Screen.PROJECTS,NativeHubState.Screen.AGENTS,NativeHubState.Screen.TASKS,NativeHubState.Screen.TOOLBOX};
+        String[] labels={"即时聊天","项目","智能体","任务","工具箱"};NativeHubState.Screen[] screens={NativeHubState.Screen.INSTANT,NativeHubState.Screen.PROJECTS,NativeHubState.Screen.AGENTS,NativeHubState.Screen.TASKS,NativeHubState.Screen.TOOLBOX};
         for(int i=0;i<labels.length;i++){final NativeHubState.Screen screen=screens[i];Button item=button(labels[i],()->navigate(screen));item.setTextSize(12);item.setPadding(0,0,0,0);item.setTextColor(state.screen==screen?GOLD:MUTED);item.setBackground(tone(state.screen==screen?CARD:PANEL,16));navigation.addView(item,new LinearLayout.LayoutParams(0,dp(52),1));}
         root.addView(navigation);navigation.setVisibility(keyboardOpen?View.GONE:View.VISIBLE);renderPage();
     }
@@ -238,6 +242,13 @@ public final class NativeHubActivity extends Activity {
     private boolean pendingNewRoom(String slug){JSONArray jobs=store.jobs(state.userScope());for(int i=0;i<jobs.length();i++){JSONObject job=jobs.optJSONObject(i);if(job!=null&&job.optString("project").equals(slug)&&job.optLong("conversation_id")==0)return true;}return false;}
     private void renderPage() {
         rememberPage();pageScroll=null;renderedRoute=state.routeKey();page.removeAllViews();content=column();content.setPadding(dp(16),dp(10),dp(16),dp(20));
+        if(state.screen==NativeHubState.Screen.INSTANT){
+            NativeHubState.Ticket ticket=state.ticket();
+            titleLabel.setText("即时聊天");
+            instant=new NativeInstantChat(this,store,ticket,cookie,csrf,network,
+                    ()->foreground&&!destroyed&&state.displays(ticket),this::expireLogin);
+            page.addView(instant,new FrameLayout.LayoutParams(-1,-1));return;
+        }
         if(state.screen==NativeHubState.Screen.CHAT){renderChat();return;}
         ScrollView scroll=new ScrollView(this);pageScroll=scroll;scroll.setFillViewport(true);scroll.addView(content);page.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
         switch(state.screen){
@@ -497,12 +508,18 @@ public final class NativeHubActivity extends Activity {
         fetch("projects","api/mobile/projects",data->{
             JSONArray projects=array(data,"projects");
             if(choose&&state.project.isEmpty()&&state.screen==NativeHubState.Screen.CHAT&&projects.length()>0){selectProject(projects.optJSONObject(0).optString("slug"));}
+            else if(choose&&state.project.isEmpty()&&projects.length()>0&&state.screen!=NativeHubState.Screen.INSTANT&&state.screen!=NativeHubState.Screen.PROJECTS){
+                String first=projects.optJSONObject(0).optString("slug");
+                state.project=first;state.conversation=store.read("room:"+state.userScope()+":"+first).optLong("conversation");state.navigation++;
+                store.rememberLocation(state);refreshCurrent(true);
+            }
             else if(state.screen==NativeHubState.Screen.PROJECTS)renderPage();
         });
     }
     private void refreshCurrent(boolean manual) {
         if(state.userId.isEmpty()){if(manual)refreshSession();return;}
         switch(state.screen) {
+            case INSTANT:if(manual&&instant!=null)instant.refresh();return;
             case PROJECTS:refreshProjects(false);return;
             case TOOLBOX:fetch("toolbox","api/mobile/toolbox",data->renderPage());return;
             case DOWNLOADS:fetch("releases","api/releases",data->renderPage());return;
@@ -535,6 +552,7 @@ public final class NativeHubActivity extends Activity {
     }
 
     private void warmCache(){
+        if(state.screen==NativeHubState.Screen.INSTANT)return;
         NativeHubState.Ticket ticket=state.ticket();store.warm(ticket.cacheScope(),()->main.post(()->{
             if(destroyed||!state.accepts(ticket)||!state.displays(ticket))return;
             if(state.screen==NativeHubState.Screen.CHAT){
@@ -656,12 +674,22 @@ public final class NativeHubActivity extends Activity {
             if("content".equals(intent.getData().getScheme()))sources.add(intent.getData());else routeIntent(intent.getData().toString());
         }
         String link=intent.getStringExtra("hub_url");if(link==null)link=intent.getStringExtra("url");if(link!=null)routeIntent(link);
-        if(!sources.isEmpty())importSelected(sources,null,true);
+        if(!sources.isEmpty()){
+            if(!state.userId.isEmpty()&&state.screen==NativeHubState.Screen.INSTANT){
+                if(state.project.isEmpty())navigate(NativeHubState.Screen.PROJECTS);else openRoom(state.project,state.conversation);
+            }
+            importSelected(sources,null,true);
+        }
         intent.removeExtra(Intent.EXTRA_STREAM);intent.setAction(null);
     }
     private void routeIntent(String url){
         if(!NativeHubApi.internal(state.endpoint,url))return;
         String relative=URI.create(url).getPath().substring(URI.create(state.endpoint).getPath().length());String[] parts=relative.split("/");
+        if(relative.equals("instant-chat")||relative.equals("instant-chat/")){
+            if(state.userId.isEmpty())store.put("pending-link:"+NativeHubState.digest(state.endpoint),obj("url",url));
+            else navigate(NativeHubState.Screen.INSTANT);
+            return;
+        }
         if(relative.matches("settings/?")||relative.matches("settings/models/?")){
             if(state.userId.isEmpty())store.put("pending-link:"+NativeHubState.digest(state.endpoint),obj("url",url));
             else navigate(relative.contains("models")?NativeHubState.Screen.MODELS:NativeHubState.Screen.SETTINGS);

@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN" data-hub-release="{{ app_version }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#1c1e1f">
+    <title>即时聊天 · BYBC Hub</title>
+    <link rel="icon" href="{{ asset_path('/static/assets/codex-owl-logo-lite-20260708.png') }}">
+    <link rel="stylesheet" href="{{ asset_path('/static/codex-reading.css') }}">
+    <link rel="stylesheet" href="{{ asset_path('/static/instant-chat.css') }}">
+    <script src="{{ asset_path('/static/codex-markdown.js') }}" defer></script>
+    <script src="{{ asset_path('/static/instant-chat.js') }}" defer></script>
+  </head>
+  <body class="ic-page">{% include "partials/instant_chat.html" %}</body>
+</html>

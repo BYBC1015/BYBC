@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import (
@@ -189,20 +190,23 @@ def register_routes(app: FastAPI) -> None:
 
     @app.get("/")
     def home(request: Request) -> RedirectResponse:
-        return redirect_to(request, "/projects")
+        return landing_redirect(request)
 
     @app.get("/login", response_class=HTMLResponse)
     def login_form(request: Request):
+        target = project_return_path(request.query_params.get("return_to", "")) if phone_client(request) else ""
         if current_user(request):
-            return redirect_to(request, "/projects")
-        return render(request, "login.html", user=None, error=None)
+            return redirect_to(request, target) if target else landing_redirect(request)
+        return render(request, "login.html", user=None, error=None, return_to=target)
 
     @app.post("/login")
     async def login(
         request: Request,
         username: str = Form(...),
         password: str = Form(...),
+        return_to: str = Form(""),
     ):
+        target = project_return_path(return_to) if phone_client(request) else ""
         repo = get_repo(request)
         settings = get_settings(request)
         user = repo.authenticate_user(username.strip(), password)
@@ -212,9 +216,10 @@ def register_routes(app: FastAPI) -> None:
                 "login.html",
                 user=None,
                 error="Invalid username or password",
+                return_to=target,
             )
         session = repo.create_session(user["id"])
-        response = redirect_to(request, "/projects")
+        response = redirect_to(request, target) if target else landing_redirect(request)
         persist_session_cookies(request, response, session.raw, session.csrf)
         return response
 
@@ -230,11 +235,20 @@ def register_routes(app: FastAPI) -> None:
         response.delete_cookie(settings.csrf_cookie_name)
         return response
 
+    @app.get("/instant-chat", response_class=HTMLResponse)
+    def instant_chat_page(request: Request):
+        user = current_user(request)
+        if not user:
+            return redirect_to(request, "/login")
+        return render(request, "instant_chat_page.html", user=user, standalone_chat=True)
+
     @app.get("/projects", response_class=HTMLResponse)
     def projects_page(request: Request):
         user = current_user(request)
         if not user:
             return redirect_to(request, "/login")
+        if phone_client(request) and not request.query_params:
+            return landing_redirect(request)
         repo = get_repo(request)
         projects = repo.list_projects()
         if len(projects) == 1 and request.query_params.get("list") != "1":
@@ -1668,6 +1682,29 @@ def register_request_repository(app: FastAPI) -> None:
                 repo.connection.close()
 
 
+def phone_client(request: Request) -> bool:
+    mobile = request.headers.get("sec-ch-ua-mobile", "")
+    if mobile in ("?0", "?1"):
+        return mobile == "?1"
+    agent = request.headers.get("user-agent", "").lower()
+    return any(device in agent for device in ("iphone", "ipod", "ipad", "android", "windows phone"))
+
+
+def project_return_path(value: str) -> str:
+    path = value.partition("?")[0]
+    if len(value) > 2048 or any(ord(c) < 32 or c == "\\" for c in value):
+        return ""
+    if value == "/projects?list=1" or re.fullmatch(r"/projects/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+/?", path):
+        return value
+    return ""
+
+
+def landing_redirect(request: Request) -> RedirectResponse:
+    response = redirect_to(request, "/instant-chat" if phone_client(request) else "/projects")
+    response.headers.update({"Vary": "User-Agent, Sec-CH-UA-Mobile", "Cache-Control": "private, no-store"})
+    return response
+
+
 def render(
     request: Request,
     template: str,
@@ -1683,6 +1720,7 @@ def render(
             new_csrf = get_repo(request).rotate_session_csrf(raw_session)
             csrf = new_csrf or ""
     context.setdefault("app_path", lambda path: app_path(request, path))
+    context.setdefault("phone_client", phone_client(request))
     from .static_assets import asset_url
     context.setdefault("asset_path", lambda path: app_path(request, asset_url(BASE_DIR / "static", path)))
     context.setdefault("inbox_url", get_settings(request).inbox_url)
@@ -1860,6 +1898,11 @@ def http_status_label(status_code: int) -> str:
 def redirect_to(
     request: Request, path: str, status_code: int = 303
 ) -> RedirectResponse:
+    if path == "/login" and request.method == "GET" and phone_client(request):
+        original = request.url.path.removeprefix(forwarded_prefix(request))
+        target = project_return_path(original + ("?" + request.url.query if request.url.query else ""))
+        if target:
+            path += "?" + urlencode({"return_to": target})
     return RedirectResponse(app_path(request, path), status_code=status_code)
 
 

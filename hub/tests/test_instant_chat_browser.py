@@ -119,3 +119,94 @@ def test_lost_send_response_recovers_without_second_model_call(chat_server, repo
             pw.expect(page.locator('#ic-text')).to_have_value('')
         finally:
             browser.close()
+
+
+def test_phone_starts_on_standalone_chat_and_returns_with_draft(chat_server, repo):
+    base, calls = chat_server
+    seed_workspace(repo, room_messages=1)
+    with pw.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        context = browser.new_context(**runner.devices['Pixel 7'])
+        page = context.new_page()
+        page.add_init_script(VISUAL_VIEWPORT)
+        try:
+            page.goto(base + '/')
+            page.locator('[name=username]').fill('owner')
+            page.locator('[name=password]').fill('owner-password')
+            page.locator('button[type=submit]').click()
+            pw.expect(page).to_have_url(base + '/instant-chat')
+            pw.expect(page.locator('main[data-standalone]')).to_be_visible()
+            assert page.locator('[data-ws-shell]').count() == 0
+            page.get_by_role('button', name='预设', exact=True).click()
+            pw.expect(page.locator('#ic-save')).to_be_enabled()
+            page.locator('#ic-key').fill('fixture-only')
+            page.locator('#ic-save').click()
+            pw.expect(page.locator('#ic-settings')).to_be_hidden()
+            page.locator('#ic-text').fill('记住四月')
+            pw.expect(page.locator('#ic-text')).to_have_value('记住四月')
+            pw.expect(page.locator('#ic-send'), page.locator('#ic-status').inner_text()).to_be_enabled()
+            page.locator('#ic-send').click()
+            pw.expect(page.locator('.ic-answer')).to_have_text('已记住')
+            page.locator('#ic-text').fill('我的草稿')
+            page.evaluate('window.__setViewport({height:310,offsetTop:10})')
+            assert page.locator('#ic-send').evaluate('el => el.getBoundingClientRect().bottom <= 320')
+            page.get_by_role('link', name='项目', exact=True).click()
+            pw.expect(page).to_have_url(base + '/projects?list=1')
+            page.locator('.project-row').first.click()
+            pw.expect(page.locator('[data-ws-shell]')).to_be_visible()
+            page.get_by_role('link', name='即时聊天', exact=True).click()
+            pw.expect(page.locator('#ic-text')).to_have_value('我的草稿')
+            pw.expect(page.locator('.ic-answer')).to_have_text('已记住')
+            page.goto(base + '/projects')
+            pw.expect(page).to_have_url(base + '/instant-chat')
+            assert len(calls) == 1
+        finally:
+            browser.close()
+
+
+def test_mobile_project_bookmark_survives_login_and_plain_launch_goes_to_chat(app, repo):
+    from fastapi.testclient import TestClient
+    from urllib.parse import parse_qs, urlsplit
+
+    data = seed_workspace(repo, room_messages=1)
+    route = '/projects/workspace-team?conversation_id=' + str(data['conversation_id'])
+    with TestClient(app, headers={'User-Agent':'iPhone Mobile'}, follow_redirects=False) as client:
+        target = client.get(route).headers['location']
+        return_to = parse_qs(urlsplit(target).query)['return_to'][0]
+        assert return_to == route
+        login = dict(username='owner',password='owner-password',return_to=return_to)
+        assert client.post('/login',data=login).headers['location'] == route
+        assert client.get('/').headers['location'] == '/instant-chat'
+        assert client.get('/projects?list=1').status_code == 200
+        assert client.get('/login?return_to=/downloads').headers['location'] == '/instant-chat'
+        assert client.get('/',headers={'Sec-CH-UA-Mobile':'?0'}).headers['location'] == '/projects'
+
+
+def test_slow_chat_script_preserves_the_first_click_and_early_input(chat_server, repo):
+    base, calls = chat_server
+    seed_workspace(repo, room_messages=1)
+    with pw.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        page = browser.new_page()
+        held_scripts = []
+
+        def delay_chat_script(route):
+            if route.request.frame.url.split('?')[0].endswith('/instant-chat'):
+                held_scripts.append(route)
+            else:
+                route.abort()
+
+        try:
+            login_page(page, base)
+            page.route('**/static/instant-chat.js*', delay_chat_script)
+            page.goto(base + '/projects?list=1')
+            page.get_by_role('button', name='即时聊天', exact=True).click(no_wait_after=True)
+            pw.expect(page.locator('main[data-standalone]')).to_be_visible()
+            page.locator('#ic-text').fill('打开就开始写的草稿')
+            assert len(held_scripts) == 1
+            held_scripts[0].continue_()
+            pw.expect(page.locator('#ic-model')).not_to_have_text('当前模型 ▾')
+            pw.expect(page.locator('#ic-text')).to_have_value('打开就开始写的草稿')
+            assert not calls
+        finally:
+            browser.close()

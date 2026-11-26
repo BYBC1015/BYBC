@@ -1,8 +1,10 @@
-<dialog class="ic-dialog" id="ic-chat" aria-labelledby="ic-title" data-api="{{ app_path('/api/instant-chat') }}" data-csrf="{{ csrf_token }}" data-user="{{ user.id }}">
+<{{ 'main' if standalone_chat else 'dialog' }} class="ic-dialog" id="ic-chat"{% if standalone_chat %} data-standalone{% endif %} aria-labelledby="ic-title" data-api="{{ app_path('/api/instant-chat') }}" data-csrf="{{ csrf_token }}" data-user="{{ user.id }}">
   <header class="ic-head">
+    {% if standalone_chat %}<img src="{{ asset_path('/static/assets/codex-owl-logo-lite-20260708.png') }}" width="32" height="32" alt="">{% endif %}
     <h2 id="ic-title">即时聊天</h2>
+    {% if standalone_chat %}<a class="ic-quiet" href="{{ app_path('/projects?list=1') }}">项目</a>{% endif %}
     <button type="button" class="ic-quiet" data-ic-settings>预设</button>
-    <button type="button" class="ic-quiet" id="ic-close" aria-label="关闭即时聊天">✕</button>
+    {% if not standalone_chat %}<button type="button" class="ic-quiet" id="ic-close" aria-label="关闭即时聊天">✕</button>{% endif %}
   </header>
   <section class="ic-feed" id="ic-feed" aria-label="对话记录" tabindex="0">
     <p id="ic-empty" class="ic-empty">想聊点什么？</p>
@@ -12,7 +14,7 @@
     <p id="ic-status" class="ic-status" role="status" hidden></p>
     <button id="ic-recover" type="button" class="ic-quiet" hidden>重新连接</button>
     <label class="ic-sr" for="ic-text">消息</label>
-    <textarea id="ic-text" rows="2" maxlength="8000" placeholder="发消息…" autofocus></textarea>
+    <textarea id="ic-text" rows="2" maxlength="8000" placeholder="发消息…"{% if not standalone_chat %} autofocus{% endif %}></textarea>
     <div class="ic-tools">
       <button type="button" id="ic-model" class="ic-model" aria-expanded="false" aria-controls="ic-picker">当前模型 ▾</button>
       <button type="submit" id="ic-send" class="ic-send" aria-label="发送消息" disabled>↑</button>
@@ -26,7 +28,7 @@
       <button type="button" id="ic-picked" class="ic-quiet">完成</button>
     </div>
   </form>
-</dialog>
+</{{ 'main' if standalone_chat else 'dialog' }}>
 <dialog class="ic-settings-dialog" id="ic-settings" aria-labelledby="ic-settings-title">
   <header class="ic-head">
     <h2 id="ic-settings-title">即时聊天预设</h2>

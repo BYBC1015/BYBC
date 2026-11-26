@@ -2,6 +2,8 @@
   const byId = id => document.getElementById('ic-' + id);
   const chat = byId('chat');
   if (!chat) return;
+  const standalone = chat.hasAttribute('data-standalone');
+  const isOpen = () => standalone || chat.open;
   const settings = byId('settings'), input = byId('text'), feed = byId('feed');
   const defaultModel = byId('default'), defaultEffort = byId('default-effort');
   const picker = byId('picker'), modelButton = byId('model'), modelChoice = byId('choice');
@@ -12,7 +14,8 @@
   let room = memory.room || '', pending = memory.pending || null, sending = false;
   let options, choice, effort, loaded = false, revision = 0, pollTimer, pollDelay = 430;
   let current = new Map();
-  input.value = memory.draft || '';
+  if (input.value) remember();
+  else input.value = memory.draft || '';
 
   function remember() {
     memory.room = room;
@@ -93,14 +96,16 @@
   }
   function fitViewport() {
     const viewport = window.visualViewport;
-    if (!viewport || Math.abs(viewport.scale - 1) > .02 || (!chat.open && !settings.open)) return;
+    if (!viewport || Math.abs(viewport.scale - 1) > .02 || (!isOpen() && !settings.open)) return;
+    const height = Math.min(viewport.height, document.documentElement.clientHeight || innerHeight);
     for (const dialog of [chat,settings]) {
-      dialog.style.setProperty('--ic-height', Math.round(viewport.height) + 'px');
+      dialog.style.setProperty('--ic-height', Math.round(height) + 'px');
       dialog.style.setProperty('--ic-top', Math.round(viewport.offsetTop) + 'px');
     }
   }
   window.visualViewport?.addEventListener('resize', fitViewport, {passive:true});
   window.visualViewport?.addEventListener('scroll', fitViewport, {passive:true});
+  window.addEventListener('resize', fitViewport, {passive:true});
   modelButton.addEventListener('click', () => {
     if (!picker.hidden) return closePicker();
     picker.hidden = false;
@@ -183,11 +188,11 @@
   }
   function schedule() {
     clearTimeout(pollTimer);
-    if (chat.open && !document.hidden && pending && !sending) pollTimer = setTimeout(poll, pollDelay);
+    if (isOpen() && !document.hidden && pending && !sending) pollTimer = setTimeout(poll, pollDelay);
   }
   async function poll() {
     const target = pending;
-    if (!target || !chat.open || document.hidden) return;
+    if (!target || !isOpen() || document.hidden) return;
     try {
       const data = await api('/turns/' + encodeURIComponent(target.request_key));
       if (pending?.request_key === target.request_key) accept(data.turn);
@@ -231,17 +236,20 @@
       byId('recover').hidden = false;
     }
   }
-  document.querySelectorAll('[data-ic-open]').forEach(button => button.addEventListener('click', () => {
+  document.querySelectorAll('[data-ic-open]').forEach(button => button.addEventListener('click', event => {
+    event.preventDefault();
     chat.showModal();
     fitViewport();
     closePicker();
     input.focus({preventScroll:true});
     loadChat();
   }));
-  byId('close').addEventListener('click', () => chat.close());
+  byId('close')?.addEventListener('click', () => chat.close());
   chat.addEventListener('close', () => { closePicker(); clearTimeout(pollTimer); remember(); });
   byId('recover').addEventListener('click', loadChat);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && chat.open) schedule(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && isOpen()) schedule(); });
+  window.addEventListener('pagehide', () => { if (isOpen()) remember(); });
+  window.addEventListener('pageshow', event => { if (event.persisted && isOpen()) loadChat(); });
   input.addEventListener('input', () => { controls(); remember(); });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !matchMedia('(pointer: coarse)').matches) {
@@ -322,9 +330,10 @@
         api_key:byId('key').value.trim(), clear_key:byId('clear').checked});
       applyOptions(data, true);
       settings.close();
-      if (chat.open) { note(byId('status'), '预设已保存。'); input.focus(); }
+      if (isOpen()) { note(byId('status'), '预设已保存。'); input.focus(); }
     } catch (error) { note(byId('prefs-status'), error.message); }
     finally { byId('save').disabled = false; }
   });
   controls();
+  if (standalone) { fitViewport(); loadChat(); }
 })();

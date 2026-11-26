@@ -112,7 +112,7 @@ final class NativeHubApi {
     }
     private static HttpURLConnection open(String base,String path,String method,String cookies,String csrf) throws IOException {
         String url=base+path;
-        if(!(path.startsWith("api/mobile/")||path.equals("api/releases")&&method.equals("GET")
+        if(!(path.startsWith("api/mobile/")||instantRoute(path,method)||path.equals("api/releases")&&method.equals("GET")
                 ||path.matches("api/projects/[^/]+/model-services(?:/[1-9][0-9]*(?:/test)?)?"))
                 && !path.matches("api/projects/[^/]+/settings(?:/agents/[1-9][0-9]*/model-policy)?")
                 ||!internal(base,url)) throw new IOException("请求地址不属于当前 Hub");
@@ -124,6 +124,13 @@ final class NativeHubApi {
         if(cookies!=null&&!cookies.isEmpty())connection.setRequestProperty("Cookie",cookies);
         if(csrf!=null&&!csrf.isEmpty())connection.setRequestProperty("X-CSRF-Token",csrf);
         return connection;
+    }
+    static boolean instantRoute(String path,String method) {
+        if (method.equals("GET")) return path.equals("api/instant-chat") ||
+                path.matches("api/instant-chat\\?room=[a-zA-Z0-9_-]{12,80}") ||
+                path.matches("api/instant-chat/turns/[a-zA-Z0-9_-]{12,80}");
+        return method.equals("POST") && path.equals("api/instant-chat/turns") ||
+                method.equals("PUT") && path.equals("api/instant-chat/preferences");
     }
     private static Reply response(HttpURLConnection connection) throws IOException {
         int status=connection.getResponseCode();

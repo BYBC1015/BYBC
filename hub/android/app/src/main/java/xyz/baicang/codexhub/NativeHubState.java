@@ -7,15 +7,15 @@ import java.util.ArrayDeque;
 
 /** Pure native navigation and callback identity. No URL or HTML is a screen. */
 final class NativeHubState {
-    enum Screen { CHAT, PROJECTS, AGENTS, TASKS, TOOLBOX, AGENT, TASK, HISTORY, DEVICES, LIBRARY, DOWNLOADS, SETTINGS, MODELS }
-    Screen screen = Screen.CHAT;
+    enum Screen { INSTANT, CHAT, PROJECTS, AGENTS, TASKS, TOOLBOX, AGENT, TASK, HISTORY, DEVICES, LIBRARY, DOWNLOADS, SETTINGS, MODELS }
+    Screen screen = Screen.INSTANT;
     String endpoint = "", userId = "", sessionKey = "", project = "";
     long conversation = 0, detailId = 0, authEpoch = 0, navigation = 0;
     private final ArrayDeque<Route> history = new ArrayDeque<>();
 
     void identify(String endpoint, String userId, String sessionKey) {
         if (!this.endpoint.equals(endpoint) || !this.userId.equals(userId) || !this.sessionKey.equals(sessionKey)) {
-            authEpoch++; navigation++; project = ""; conversation = 0; detailId = 0; screen = Screen.CHAT;
+            authEpoch++; navigation++; project = ""; conversation = 0; detailId = 0; screen = Screen.INSTANT;
             history.clear();
         }
         this.endpoint = endpoint; this.userId = userId; this.sessionKey = sessionKey;

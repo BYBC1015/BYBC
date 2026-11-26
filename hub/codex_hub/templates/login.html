@@ -6,6 +6,7 @@
   <div class="pixel-auth-glow" aria-hidden="true"></div>
   <div class="pixel-auth-stage">
     <form method="post" action="{{ app_path('/login') }}" class="pixel-login-card stack" data-tilt-card>
+      {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
       <div class="login-copy">
         <img class="login-logo" src="{{ asset_path('/static/assets/codex-owl-logo-lite-20260708.png') }}" width="192" height="191" alt="">
         <div>

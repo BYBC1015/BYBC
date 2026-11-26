@@ -1,4 +1,4 @@
-<span class="ic-entry">
-  <button type="button" class="ic-launch" data-ic-open aria-haspopup="dialog">即时聊天</button>
+<form class="ic-entry" method="get" action="{{ app_path('/instant-chat') }}">
+  {% if phone_client %}<a class="ic-launch" href="{{ app_path('/instant-chat') }}">即时聊天</a>{% else %}<button type="submit" class="ic-launch" data-ic-open aria-haspopup="dialog">即时聊天</button>{% endif %}
   <button type="button" class="ic-entry-settings" data-ic-settings aria-label="即时聊天预设" title="即时聊天预设" aria-haspopup="dialog">⚙</button>
-</span>
+</form>

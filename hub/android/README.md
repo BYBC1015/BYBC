@@ -2,7 +2,10 @@
 
 Installed Android client for the private Codex Hub.
 
-Current source is **0.3.0 / code 30**, requiring JSON API 1 plus the project
+Current source is **0.4.0 / code 31**. The launcher opens a dedicated native instant
+chat. Its composer uses the account model preset and can switch models in place.
+Project chats, shared attachments, and task notifications keep their own destinations.
+Instant chat needs Hub 2.14.0 or later; project features use JSON API 1 plus the project
 settings/model-services and mobile task-cancellation endpoints.
 The launcher, notification, share and Open With entry points use
 NativeHubActivity. Chat, projects, agents, tasks and toolbox are Android Views
