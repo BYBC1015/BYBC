@@ -39,7 +39,8 @@ private final class InstantConversation: ObservableObject {
     @Published var choices: [InstantChoice] = []
     @Published var turns: [InstantTurn] = []
     @Published var note = ""
-    @Published var ready = false, sending = false
+    @Published var ready = false
+    @Published var sending = false
     private var csrf = ""
     init(_ session: HubSession) {
         self.session = session
@@ -137,7 +138,8 @@ struct HubInstantView: View {
     @StateObject private var chat: InstantConversation
     @Environment(\.scenePhase) private var phase
     @FocusState private var typing: Bool
-    @State private var settings = false, key = ""
+    @State private var settings = false
+    @State private var key = ""
     let selected: Bool
     init(session: HubSession, selected: Bool) {
         _chat = StateObject(wrappedValue: InstantConversation(session))
