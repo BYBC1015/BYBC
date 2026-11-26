@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 
 final class HubTransport: @unchecked Sendable {
+    static let clientVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "native"
     let policy: HubPolicy
     private let configuration: URLSessionConfiguration
     private let lock = NSLock()
@@ -32,7 +33,7 @@ final class HubTransport: @unchecked Sendable {
         var request = URLRequest(url: try endpoint(path, query: query))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("BYBCHubIOS/" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "native"), forHTTPHeaderField: "User-Agent")
+        request.setValue("BYBCHubIOS/" + Self.clientVersion, forHTTPHeaderField: "User-Agent")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         request.httpShouldHandleCookies = false
         if let cookies = HTTPCookieStorage.shared.cookies(for: request.url!), !cookies.isEmpty {

@@ -410,7 +410,7 @@ final class HubSession: ObservableObject {
     }
     func feedback(title: String, body: String, kind: String, key: String) async throws {
         guard let project = selectedProject, let identity else { throw HubNativeError.unauthorized }
-        let _: HubFeedbackResponse = try await transport.post("api/mobile/projects/\(project.slug)/feedback", body: ["request_key":key,"kind":kind,"title":title,"body":body,"platform":"ios-native-0.2.0","conversation_id":selectedConversation ?? 0], csrf: workspace?.csrfToken ?? identity.csrfToken)
+        let _: HubFeedbackResponse = try await transport.post("api/mobile/projects/\(project.slug)/feedback", body: ["request_key":key,"kind":kind,"title":title,"body":body,"platform":"ios-native-" + HubTransport.clientVersion,"conversation_id":selectedConversation ?? 0], csrf: workspace?.csrfToken ?? identity.csrfToken)
     }
 #if DEBUG
     // Simulator-only native interaction fixture. Transport is also replaced by

@@ -444,7 +444,7 @@ struct HubToolsView: View {
     var body: some View {
         List {
             Section("项目工具") { ForEach(session.tools) { tool in NavigationLink { HubToolScreen(tool: tool, session: session) } label: { VStack(alignment: .leading, spacing: 6) { Text(tool.title).font(.headline); Text(tool.description ?? "").font(.subheadline).foregroundStyle(.secondary) }.padding(.vertical, 7) }.accessibilityIdentifier("tool.\(tool.id)") } }
-            Section("本机") { Text("iOS 0.2.0 · 本机界面"); Text("大模型与制作任务由在线电脑执行。手机离线时仍可查看已同步内容、保存草稿。").font(.footnote).foregroundStyle(.secondary) }
+            Section("本机") { Text("iOS \(HubTransport.clientVersion) · 本机界面"); Text("手机离线时仍可查看已同步内容、保存草稿。").font(.footnote).foregroundStyle(.secondary) }
             Button("退出登录", role: .destructive) { Task { await session.logout() } }
         }.navigationTitle("工具箱")
     }
