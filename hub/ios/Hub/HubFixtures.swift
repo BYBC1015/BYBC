@@ -14,9 +14,28 @@ enum HubFixtures {
 }
 
 final class HubNoNetworkProtocol: URLProtocol {
+    private static let attemptsLock = NSLock()
+    private static var instantAttempts = 0
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+    override func startLoading() {
+        if ProcessInfo.processInfo.environment["HUB_TEST_INSTANT_RECOVERY"] == "1",
+           request.httpMethod == "GET", let url = request.url, url.path.hasSuffix("/api/instant-chat") {
+            Self.attemptsLock.lock()
+            Self.instantAttempts += 1
+            let recovered = Self.instantAttempts > 1
+            Self.attemptsLock.unlock()
+            if recovered {
+                let data = Data(#"{"viewer":1,"default_choice":"fixture","default_effort":"medium","choices":[{"id":"fixture","provider":"fixture","label":"已重新连接","ready":true,"via_device":false}],"turns":[]}"#.utf8)
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type":"application/json"])!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+        }
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+    }
     override func stopLoading() {}
 }
 

@@ -153,6 +153,20 @@ final class HubNativeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["离线 · 可继续查看和写草稿"].exists)
         XCTAssertEqual(app.webViews.count, 0)
     }
+    func testInstantReconnectsWithoutLeavingTheComposer() {
+        app.terminate()
+        app.launchEnvironment["HUB_TEST_INSTANT_RECOVERY"] = "1"
+        app.launch()
+        let input = app.textFields["instant.composer"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("Keep my draft")
+        let model = app.buttons["instant.model"]
+        let connected = NSPredicate(format: "label CONTAINS %@", "已重新连接")
+        expectation(for: connected, evaluatedWith: model)
+        waitForExpectations(timeout: 15)
+        XCTAssertEqual(input.value as? String, "Keep my draft")
+    }
     func testRoomChangePreservesSeparateDrafts() {
         app.buttons["项目对话"].tap()
         typeDraft("Existing room draft", evidence: "existing-room-input-before-navigation")

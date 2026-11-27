@@ -36,7 +36,7 @@ struct HubNativeRoot: View {
             else {
                 TabView(selection: $tab) {
                     NavigationStack {
-                        HubInstantView(session: session, selected: tab == 0)
+                        HubInstantView(session: session, selected: tab == 0, networkRevision: session.networkRevision)
                             .toolbar { Button("项目对话", action: openProjectConversation) }
                     }.tabItem { Label("即时聊天", systemImage: "bubble.left.and.bubble.right") }.tag(0)
                     NavigationStack {

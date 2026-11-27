@@ -35,6 +35,7 @@ final class HubSession: ObservableObject {
     @Published var errorMessage: String?
     @Published var statusMessage: String?
     @Published private(set) var offline = false
+    @Published private(set) var networkRevision = 0
     @Published private(set) var refreshing = false
     @Published private(set) var sending = false
     @Published private(set) var authenticating = false
@@ -74,7 +75,10 @@ final class HubSession: ObservableObject {
             monitor.pathUpdateHandler = { [weak self] path in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if path.status == .satisfied { if self.started && self.foreground { self.refresh() } }
+                    if path.status == .satisfied {
+                        self.networkRevision += 1
+                        if self.started && self.foreground { self.refresh() }
+                    }
                     else { self.offline = true }
                 }
             }

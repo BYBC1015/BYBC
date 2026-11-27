@@ -42,6 +42,7 @@ private final class InstantConversation: ObservableObject {
     @Published var ready = false
     @Published var sending = false
     private var csrf = ""
+    private var loadRevision = 0
     init(_ session: HubSession) {
         self.session = session
         user = session.identity?.user.id ?? 0
@@ -66,11 +67,13 @@ private final class InstantConversation: ObservableObject {
         if let token = page.csrf { csrf = token }
     }
     func load() async {
-        guard current else { return }
+        guard current, !sending else { return }
+        loadRevision += 1
+        let revision = loadRevision
         let query = draft.room.isEmpty ? [] : [URLQueryItem(name: "room", value: draft.room)]
         do {
             let page: InstantPage = try await session.transport.get("api/instant-chat", query: query)
-            guard !Task.isCancelled, current, page.viewer == user else { return }
+            guard !Task.isCancelled, revision == loadRevision, current, page.viewer == user else { return }
             adopt(page)
             if draft.room.isEmpty { draft.room = page.room ?? UUID().uuidString }
             turns = page.turns ?? []; ready = true; note = ""
@@ -80,7 +83,7 @@ private final class InstantConversation: ObservableObject {
                 draft.pending = InstantEnvelope(key: running.id, room: draft.room, text: running.question, choice: running.model, effort: running.effort)
             }
             cache()
-        } catch { if current && !Task.isCancelled { ready = false; note = "暂时无法同步，草稿已保存在本机。" } }
+        } catch { if current && !Task.isCancelled && revision == loadRevision { ready = false; note = "暂时无法同步，草稿已保存在本机。" } }
     }
     private func cache() {
         try? session.disk.save(HubCached(session: identity, savedAt: Date(), value: turns), key: cacheKey)
@@ -103,6 +106,7 @@ private final class InstantConversation: ObservableObject {
         let packet = InstantEnvelope(key: key, room: draft.room, text: text, choice: draft.choice, effort: strength)
         var saved = draft; saved.pending = packet; saved.retry = nil
         do { try session.disk.save(saved, key: draftKey) } catch { note = "本机无法保存发送记录，请稍后重试。"; return }
+        loadRevision += 1
         sending = true; draft = saved; note = "正在发送…"
         defer { sending = false }
         do {
@@ -112,17 +116,21 @@ private final class InstantConversation: ObservableObject {
             if current { accept(response.turn) }
         } catch { if current { note = error.localizedDescription } }
     }
-    func check(_ key: String) async {
-        guard current, !sending, draft.pending?.key == key else { return }
+    func check(_ key: String) async -> Bool {
+        guard current, !sending, draft.pending?.key == key else { return false }
         do {
             let response: InstantResponse? = try await session.transport.getIfPresent("api/instant-chat/turns/" + key)
-            guard current, !Task.isCancelled, draft.pending?.key == key else { return }
+            guard current, !Task.isCancelled, draft.pending?.key == key else { return false }
             if let response { accept(response.turn) }
             else {
                 draft.retry = draft.pending; draft.pending = nil
                 if note.isEmpty || note == "正在发送…" { note = "尚未收到这条消息，可以再次发送。" }
             }
-        } catch { if current && !Task.isCancelled { note = "正在恢复连接，已保留发送记录。" } }
+            return true
+        } catch {
+            if current && !Task.isCancelled { note = "正在恢复连接，已保留发送记录。" }
+            return false
+        }
     }
     func savePreset(key: String) async -> Bool {
         guard current, ready, let selected else { return false }
@@ -141,9 +149,11 @@ struct HubInstantView: View {
     @State private var settings = false
     @State private var key = ""
     let selected: Bool
-    init(session: HubSession, selected: Bool) {
+    let networkRevision: Int
+    init(session: HubSession, selected: Bool, networkRevision: Int) {
         _chat = StateObject(wrappedValue: InstantConversation(session))
         self.selected = selected
+        self.networkRevision = networkRevision
     }
     private let efforts = ["low", "medium", "high", "xhigh", "max"]
     private var active: Bool { selected && phase == .active }
@@ -186,13 +196,24 @@ struct HubInstantView: View {
         }
         .navigationTitle("即时聊天").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("收起键盘") { typing = false } } }
-        .task(id: active) { if active { await chat.load() } }
+        .task(id: active ? networkRevision : -1) {
+            guard active else { return }
+            var delay = 2
+            while !Task.isCancelled {
+                await chat.load()
+                if chat.ready { return }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                delay = min(delay * 2, 30)
+            }
+        }
         .task(id: watch) {
             let key = watch
             guard !key.isEmpty else { return }
+            var delay = 1
             while !Task.isCancelled && chat.draft.pending?.key == key {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                await chat.check(key)
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                let received = await chat.check(key)
+                delay = received ? 1 : min(delay * 2, 30)
             }
         }
         .sheet(isPresented: $settings, onDismiss: { key = "" }) {

@@ -1,4 +1,4 @@
-# BYBC Hub iOS 0.3.0 · build 4
+# BYBC Hub iOS 0.3.1 · build 5
 
 最低 iOS / iPadOS 17。应用使用安装包内的 SwiftUI 界面、TabView 和 NavigationStack，聊天、项目、智能体、工作详情及工具箱均为本机页面。URLSession 只同步 Hub API 1 的 JSON 数据与私有附件；要求服务器提供 `api/mobile`（Hub 2.12.0）。应用没有 WKWebView、网页历史、JavaScript 注入或失败后打开旧网页的路径。WebKit 仅用于首次迁移旧版登录 Cookie，不创建浏览器页面。
 
