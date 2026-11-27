@@ -1,0 +1,17 @@
+[Unit]
+Description=Create and verify a daily Hub database backup
+After=codex-hub.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/codex-hub
+ExecStart=/opt/codex-hub/.venv/bin/python -m codex_hub.database_backup --source /var/lib/codex-hub/codex_hub.db --directory /var/backups/codex-hub-daily --status-file /var/lib/codex-hub/server-backup.json
+TimeoutStartSec=120
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/codex-hub /var/backups/codex-hub-daily
+UMask=0077

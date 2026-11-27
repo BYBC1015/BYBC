@@ -5,11 +5,14 @@ import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 from typing import Iterable
 from urllib.request import urlopen
+
+from .server_health import read_snapshot
 
 SERVICES = ("codex-hub", "codex-hub-notifications")
 ERROR_NAMES = ("TimeoutError", "ConnectionError", "OperationalError", "IntegrityError",
@@ -82,6 +85,8 @@ def collect_diagnostics(since_hours: int = 168) -> dict:
             result["health"]["ok"] = isinstance(payload, dict) and payload.get("ok") is True
     except (OSError, ValueError):
         pass
+    data_dir = Path(os.environ.get("CODEX_HUB_DATA_DIR", "/var/lib/codex-hub"))
+    result["server"] = read_snapshot(data_dir / "server-health.json")
     return result
 
 

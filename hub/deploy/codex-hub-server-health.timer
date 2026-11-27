@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Hub server every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=codex-hub-server-health.service
+
+[Install]
+WantedBy=timers.target

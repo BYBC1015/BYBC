@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up Hub database daily at 03:15 China time
+
+[Timer]
+OnCalendar=*-*-* 19:15:00 UTC
+Persistent=true
+RandomizedDelaySec=2min
+Unit=codex-hub-database-backup.service
+
+[Install]
+WantedBy=timers.target

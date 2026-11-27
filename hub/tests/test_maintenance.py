@@ -34,6 +34,23 @@ def report(repo, data, key='feedback-request-001', **kwargs):
         context={'work':{'task_id':data['tasks'][1]['id']},'browser':{'reported_page_url':'http://testserver/projects/workspace-team'}}, **kwargs)
 
 
+def test_engineer_can_read_current_server_health_after_weekly_dispatch(client, repo, settings, maintenance_team):
+    team = maintenance_team
+    run = team['maintenance'].queue_week(team['project']['id'], diagnostic_summary='original')
+    path = settings.data_dir / 'server-health.json'
+    path.write_text(json.dumps({'collected_at': datetime.now(timezone.utc).isoformat(),
+                               'available': True, 'ok': False, 'failures': ['public_mount']}))
+    url = f'/api/projects/workspace-team/maintenance/tasks/{run["task_id"]}'
+    response = client.get(url, headers=token_headers(repo, team['connection']))
+    assert response.status_code == 200
+    assert response.json()['diagnostics'] == 'original'
+    assert response.json()['current_server_health']['failures'] == ['public_mount']
+    path.write_text(json.dumps({'collected_at': (datetime.now(timezone.utc)-timedelta(hours=1)).isoformat(),
+                               'available': True, 'ok': True}))
+    response = client.get(url, headers=token_headers(repo, team['connection']))
+    assert response.json()['current_server_health'] == {'available': False, 'category': 'stale'}
+
+
 def payload(data, **changes):
     return {'_csrf':data['csrf'],'request_key':'feedback-browser-001','kind':'bug','title':'重现滚动问题',
         'body':'慢速网络打开图片后，当前消息跑出视口。','reproduction':'打开对话，等待图片加载。','expected':'当前消息保持可见。',
@@ -384,6 +401,8 @@ def test_maintenance_helper_uses_scoped_api_and_inherited_execution_only(tmp_pat
     args = argparse.Namespace(project='workspace-team',task_id=7,request_file=file,config=tmp_path/'synthetic-config',binding_id=None)
     file.write_text(json.dumps({'action':'list'}),encoding='utf-8')
     assert maintenance_client.run_request(args)['feedback'] == [{'id':9}]
+    file.write_text(json.dumps({'action':'diagnostics'}),encoding='utf-8')
+    assert maintenance_client.run_request(args) == {'diagnostics':'safe','current_server_health':{'available':False}}
     file.write_text(json.dumps({'action':'get','feedback_id':999}),encoding='utf-8')
     with pytest.raises(ValueError,match='明确关联'):
         maintenance_client.run_request(args)

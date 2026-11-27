@@ -9,6 +9,7 @@ from fastapi import HTTPException, Request
 from .agents import AgentStore
 from .execution_leases import ExecutionConflict
 from .maintenance import MaintenanceStore, capture_context, optional_id, read_feedback_context, STATUS_NAMES, TASK_NAMES
+from .server_health import read_snapshot
 
 
 def register_maintenance_routes(app):
@@ -149,7 +150,8 @@ def register_maintenance_routes(app):
         records=[dict(item) for item in repo.connection.execute('''SELECT f.id,f.kind,f.title,f.status,f.linked_task_id
             FROM hub_maintenance_feedback m JOIN hub_feedback f ON f.id=m.feedback_id WHERE m.run_id=? AND f.project_id=? ORDER BY f.id''',
             (row['id'],project['id']))]
-        return {'run':store.run(row['id']),'feedback':records,'diagnostics':snapshot.get('diagnostic_full',snapshot.get('diagnostic_excerpt',''))}
+        return {'run':store.run(row['id']),'feedback':records,'diagnostics':snapshot.get('diagnostic_full',snapshot.get('diagnostic_excerpt','')),
+                'current_server_health':read_snapshot(get_settings(request).data_dir / 'server-health.json')}
 
     @app.post('/api/projects/{slug}/maintenance/feedback/{feedback_id}/status')
     async def maintenance_feedback_status_api(request:Request,slug:str,feedback_id:int):

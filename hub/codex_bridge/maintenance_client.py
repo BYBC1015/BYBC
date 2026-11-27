@@ -28,7 +28,8 @@ def run_request(args):
     if request['action']=='list':
         return {'feedback':context['feedback'],'run':context['run']}
     if request['action']=='diagnostics':
-        return {'diagnostics':context['diagnostics']}
+        return {'diagnostics':context['diagnostics'],
+                'current_server_health':context.get('current_server_health',{'available':False})}
     if request['action']=='status':
         return {'run':context['run']}
     feedback_id=request.get('feedback_id')

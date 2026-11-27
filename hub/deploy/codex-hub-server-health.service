@@ -1,0 +1,20 @@
+[Unit]
+Description=Check Hub public entry points and server health without model calls
+After=network-online.target nginx.service codex-hub.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=codex-hub
+Group=codex-hub
+WorkingDirectory=/opt/codex-hub
+Environment=CODEX_HUB_DATA_DIR=/var/lib/codex-hub
+EnvironmentFile=/etc/codex-hub-health.env
+ExecStart=/opt/codex-hub/.venv/bin/python -m codex_hub.server_health --output /var/lib/codex-hub/server-health.json
+TimeoutStartSec=100
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/codex-hub
+UMask=0077
