@@ -470,7 +470,7 @@ def test_web_group_chat_can_add_named_role_and_keep_primary_device(client, repo)
 
     assert response.status_code == 303
     assert response.headers["location"].endswith(
-        "/projects/manual-group-chat?view=archive#members"
+        "/projects/manual-group-chat#settings=connections"
     )
     assert page.status_code == 200
     assert "群聊成员" in page.text

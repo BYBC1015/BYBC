@@ -109,3 +109,8 @@
   scene.dataset.pixelAuthReady = "true";
   window.__pixelAuthReady = true;
 })();
+// Redirects inherit a document fragment, but browsers omit it from HTTP requests.
+const hubLoginReturn = document.querySelector('form input[name="return_to"]');
+if (hubLoginReturn && location.hash && !hubLoginReturn.value.includes('#')) {
+  hubLoginReturn.value += location.hash;
+}

@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import (
@@ -124,6 +124,11 @@ def register_routes(app: FastAPI) -> None:
     def healthz() -> dict[str, str | bool]:
         return {"ok": True, "service": "codex-hub"}
 
+    @app.get("/phone-worker.js", include_in_schema=False)
+    def phone_worker():
+        return FileResponse(BASE_DIR / "static" / "phone-worker.js", media_type="application/javascript",
+                            headers={"Cache-Control": "no-store"})
+
     @app.get("/api/releases")
     def releases_api(request: Request):
         return {
@@ -194,7 +199,7 @@ def register_routes(app: FastAPI) -> None:
 
     @app.get("/login", response_class=HTMLResponse)
     def login_form(request: Request):
-        target = project_return_path(request.query_params.get("return_to", "")) if phone_client(request) else ""
+        target = project_return_path(request.query_params.get("return_to", ""))
         if current_user(request):
             return redirect_to(request, target) if target else landing_redirect(request)
         return render(request, "login.html", user=None, error=None, return_to=target)
@@ -206,7 +211,7 @@ def register_routes(app: FastAPI) -> None:
         password: str = Form(...),
         return_to: str = Form(""),
     ):
-        target = project_return_path(return_to) if phone_client(request) else ""
+        target = project_return_path(return_to)
         repo = get_repo(request)
         settings = get_settings(request)
         user = repo.authenticate_user(username.strip(), password)
@@ -1691,12 +1696,31 @@ def phone_client(request: Request) -> bool:
 
 
 def project_return_path(value: str) -> str:
-    path = value.partition("?")[0]
-    if len(value) > 2048 or any(ord(c) < 32 or c == "\\" for c in value):
+    if not value.startswith("/") or value.startswith("//") or len(value) > 2048 or any(ord(c) < 32 or c == "\\" for c in value):
         return ""
-    if value == "/projects?list=1" or re.fullmatch(r"/projects/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+/?", path):
+    url = urlsplit(value)
+    if url.path in {"/instant-chat", "/downloads", "/inbox", "/devices", "/admin/devices", "/mail", "/settings/notifications/email"}:
         return value
+    if url.path == "/projects" and url.query:
+        return value
+    if re.fullmatch(r"/(?:devices/\d+/inbox|projects/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)/?", url.path):
+        return canonical_project_destination(value)
     return ""
+
+
+def canonical_project_destination(value: str) -> str:
+    if "#" not in value:
+        return value
+    url = urlsplit(value)
+    if not re.fullmatch(r"/projects/[a-zA-Z0-9_-]+(?:/conversations/\d+)?/?", url.path):
+        return value
+    tabs = {"members": "connections", "control": "connections", "codex-projects": "connections",
+            "codex-workspaces": "connections", "settings": "project"}
+    fragment = "settings=" + tabs[url.fragment] if url.fragment in tabs else url.fragment
+    if fragment not in {"files", "settings=connections", "settings=project", "settings=models", "settings=appearance"}:
+        return value
+    query = urlencode([(key, val) for key, val in parse_qsl(url.query, keep_blank_values=True) if key != "view"])
+    return urlunsplit(("", "", url.path, query, fragment))
 
 
 def landing_redirect(request: Request) -> RedirectResponse:
@@ -1733,6 +1757,8 @@ def render(
         context,
         status_code=response_status_code,
     )
+    response.headers["X-Hub-Page"] = __version__
+    response.headers["Cache-Control"] = "no-store"
     if authenticated and csrf:
         # Existing desktop/browser logins are upgraded on a normal page refresh;
         # cookie expiry stays bounded by the original server-side session expiry.
@@ -1898,12 +1924,12 @@ def http_status_label(status_code: int) -> str:
 def redirect_to(
     request: Request, path: str, status_code: int = 303
 ) -> RedirectResponse:
-    if path == "/login" and request.method == "GET" and phone_client(request):
+    if path == "/login" and request.method == "GET" and not request.headers.get("authorization"):
         original = request.url.path.removeprefix(forwarded_prefix(request))
         target = project_return_path(original + ("?" + request.url.query if request.url.query else ""))
         if target:
             path += "?" + urlencode({"return_to": target})
-    return RedirectResponse(app_path(request, path), status_code=status_code)
+    return RedirectResponse(app_path(request, canonical_project_destination(path)), status_code=status_code)
 
 
 def csrf_token(request: Request) -> str:

@@ -11,11 +11,12 @@
 {% set inspector_tasks = (tasks + workspace_tasks + message_tasks|default([]))|unique(attribute='id')|list %}
 {% set upload_limits = workspace_upload_limits|default({'max_files':12,'max_file_bytes':52428800,'max_total_bytes':104857600}) %}
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-hub-viewer="{{ user.id }}">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
   <script src="{{ asset_path('/static/workspace-navigation.js') }}"></script>
+  {% if phone_client %}<script src="{{ asset_path('/static/phone-shell.js') }}" defer></script>{% endif %}
   <meta name="hub-ui-release" content="{{ app_version }}">
   <title>{{ current_conversation.title ~ ' · ' if current_conversation else '' }}{{ project.name }} · Codex Hub</title>
   <link rel="icon" href="{{ asset_path('/static/assets/codex-owl-logo-lite-20260708.png') }}">

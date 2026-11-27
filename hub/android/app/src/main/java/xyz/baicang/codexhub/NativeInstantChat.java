@@ -46,7 +46,8 @@ final class NativeInstantChat extends LinearLayout {
     private JSONArray choices=new JSONArray(),turns=new JSONArray();
     private String csrf;
     private boolean ready,loading,sending,checking;
-    private final Runnable tick=this::checkReceipt;
+    private long retryMillis=1500;
+    private final Runnable tick=()->{if(ready)checkReceipt();else refresh();};
 
     NativeInstantChat(Activity activity,NativeHubStore store,NativeHubState.Ticket identity,String cookies,
                       String csrf,Executor network,CurrentScreen current,Runnable expired) {
@@ -112,12 +113,12 @@ final class NativeInstantChat extends LinearLayout {
         loading=true;String room=draft.optString("room");
         request(API+(room.isEmpty()?"":"?room="+room),"GET",null,(body,status,error)->{
             loading=false;
-            if(body==null){ready=false;note.setText(error+" 点此重新连接。");controls();schedule();return;}
+            if(body==null){ready=false;note.setText(error+" 点此重新连接。");controls();backoff();return;}
             if(!identity.user.equals(body.optString("viewer"))){ready=false;controls();return;}
             csrf=body.optString("csrf",csrf);adopt(body);
             if(room.isEmpty())set(draft,"room",body.isNull("room")?NativeHubState.requestKey():body.optString("room"));
             turns=body.optJSONArray("turns");if(turns==null)turns=new JSONArray();
-            ready=true;note.setText("");boolean settled=false;
+            ready=true;retryMillis=1100;note.setText("");boolean settled=false;
             for(int i=0;i<turns.length();i++){JSONObject turn=turns.optJSONObject(i);if(turn==null)continue;
                 JSONObject pending=draft.optJSONObject("pending");
                 if(pending!=null&&pending.optString("request_key").equals(turn.optString("request_key"))){acknowledge(turn);settled=true;}
@@ -216,14 +217,18 @@ final class NativeInstantChat extends LinearLayout {
         acknowledge(turn);persist();note.setText(turn.optString("error"));
         if(changed){display(false);if(!"running".equals(turn.optString("state")))cache();}
     }
-    private void schedule(){ui.removeCallbacks(tick);if(visible()&&!sending&&draft.has("pending"))ui.postDelayed(tick,1100);}
+    private void schedule(){
+        ui.removeCallbacks(tick);
+        if(visible()&&!sending&&(!ready||draft.has("pending")))ui.postDelayed(tick,retryMillis);
+    }
+    private void backoff(){schedule();retryMillis=Math.min(30000,retryMillis*2);}
     private void checkReceipt(){
         JSONObject pending=draft.optJSONObject("pending");if(!visible()||pending==null||checking||sending)return;
         checking=true;request(API+"/turns/"+pending.optString("request_key"),"GET",null,(body,code,error)->{
             checking=false;
-            if(body!=null)receive(body.optJSONObject("turn"));
+            if(body!=null){retryMillis=1100;receive(body.optJSONObject("turn"));}
             else if(code==404){set(draft,"retry",pending);draft.remove("pending");persist();note.setText("尚未收到这条消息，可以再次发送。");}
-            else note.setText(error);
+            else {note.setText(error);controls();backoff();return;}
             controls();schedule();
         });
     }

@@ -136,7 +136,7 @@ final class NativeHubApi {
         int status=connection.getResponseCode();
         if(status>=300&&status<400)throw new ApiError(status,"服务端返回旧页面跳转，请更新 Hub 服务后重试");
         String type=connection.getContentType();
-        if(type==null||!type.toLowerCase(java.util.Locale.ROOT).contains("application/json"))throw new ApiError(status,"尚未连接到原生客户端接口，本机页面和草稿仍然保留");
+        if(type==null||!type.toLowerCase(java.util.Locale.ROOT).contains("application/json"))throw new ApiError(0,"尚未连接到原生客户端接口，本机页面和草稿仍然保留");
         InputStream source=status<400?connection.getInputStream():connection.getErrorStream();
         if(source==null)throw new ApiError(status,"连接暂时未完成");
         JSONObject body;

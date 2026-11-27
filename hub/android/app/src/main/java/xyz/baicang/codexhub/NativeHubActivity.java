@@ -524,7 +524,7 @@ public final class NativeHubActivity extends Activity {
             case TOOLBOX:fetch("toolbox","api/mobile/toolbox",data->renderPage());return;
             case DOWNLOADS:fetch("releases","api/releases",data->renderPage());return;
             case DEVICES:if(!state.project.isEmpty())fetch("devices:"+state.project,projectPath()+"/devices",data->renderPage());return;
-            case LIBRARY:if(!state.project.isEmpty()&&manual)fetch("library:"+state.project,projectPath()+"/library",data->renderPage());return;
+            case LIBRARY:if(!state.project.isEmpty()&&(manual||!online))fetch("library:"+state.project,projectPath()+"/library",data->renderPage());return;
             case TASK:if(!state.project.isEmpty())fetch("task:"+state.project+":"+state.detailId,projectPath()+"/tasks/"+state.detailId,data->renderPage());return;
             case HISTORY:if(!state.project.isEmpty())fetch("history:"+state.project,projectPath()+"/tasks?history=1",data->renderPage());return;
             case SETTINGS:return;
@@ -684,23 +684,36 @@ public final class NativeHubActivity extends Activity {
     }
     private void routeIntent(String url){
         if(!NativeHubApi.internal(state.endpoint,url))return;
-        String relative=URI.create(url).getPath().substring(URI.create(state.endpoint).getPath().length());String[] parts=relative.split("/");
-        if(relative.equals("instant-chat")||relative.equals("instant-chat/")){
-            if(state.userId.isEmpty())store.put("pending-link:"+NativeHubState.digest(state.endpoint),obj("url",url));
-            else navigate(NativeHubState.Screen.INSTANT);
-            return;
+        URI target=URI.create(url);
+        String path=target.getPath().substring(URI.create(state.endpoint).getPath().length()).replaceFirst("/$","");
+        if(state.userId.isEmpty()){store.put("pending-link:"+NativeHubState.digest(state.endpoint),obj("url",url));return;}
+        switch(path){
+            case "":case "instant-chat":navigate(NativeHubState.Screen.INSTANT);return;
+            case "projects":navigate(NativeHubState.Screen.PROJECTS);return;
+            case "settings":navigate(NativeHubState.Screen.SETTINGS);return;
+            case "settings/models":navigate(NativeHubState.Screen.MODELS);return;
+            case "downloads":navigate(NativeHubState.Screen.DOWNLOADS);return;
         }
-        if(relative.matches("settings/?")||relative.matches("settings/models/?")){
-            if(state.userId.isEmpty())store.put("pending-link:"+NativeHubState.digest(state.endpoint),obj("url",url));
-            else navigate(relative.contains("models")?NativeHubState.Screen.MODELS:NativeHubState.Screen.SETTINGS);
-            return;
-        }
-        if(parts.length>=2&&parts[0].equals("projects")){
-            if(state.userId.isEmpty()){store.put("pending-link:"+NativeHubState.digest(state.endpoint),obj("url",url));return;}
-            String slug=Uri.decode(parts[1]);long prior=store.read("room:"+state.userScope()+":"+slug).optLong("conversation");
-            if(parts.length>=4&&parts[2].equals("conversations"))openRoom(slug,parseLong(parts[3]));else selectProject(slug);
-            if(parts.length>=4&&parts[2].equals("tasks"))openTask(parseLong(parts[3]));
-        }
+        String[] parts=path.split("/");
+        if(parts.length<2||!parts[0].equals("projects")||!parts[1].matches("[a-zA-Z0-9_-]+"))return;
+        String slug=parts[1], fragment=target.getFragment()==null?"":target.getFragment();
+        long room=store.read("room:"+state.userScope()+":"+slug).optLong("conversation"), detail=0;
+        NativeHubState.Screen screen;
+        if(parts.length==2||parts.length==4&&parts[2].equals("conversations")&&parts[3].matches("[1-9][0-9]*")){
+            if(parts.length==4)room=parseLong(parts[3]);
+            switch(fragment){
+                case "files":screen=NativeHubState.Screen.LIBRARY;break;
+                case "settings=models":screen=NativeHubState.Screen.MODELS;break;
+                case "members":case "control":case "codex-projects":case "codex-workspaces":case "settings=connections":screen=NativeHubState.Screen.DEVICES;break;
+                case "settings":case "settings=project":case "settings=appearance":screen=NativeHubState.Screen.SETTINGS;break;
+                case "tasks":screen=NativeHubState.Screen.TASKS;break;
+                default:if(parts.length==2)selectProject(slug);else openRoom(slug,room);return;
+            }
+        }else if(parts.length==4&&parts[2].equals("tasks")&&parts[3].matches("[1-9][0-9]*")){
+            detail=parseLong(parts[3]);if(detail<=0)return;screen=NativeHubState.Screen.TASK;
+        }else return;
+        saveComposer();rememberPage();
+        if(state.openProjectScreen(screen,slug,room,detail)){store.rememberLocation(state);renderShell();animatePage();refreshCurrent(true);}
     }
     private boolean offeringShare=false;
     private void offerIncoming(){

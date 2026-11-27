@@ -104,6 +104,26 @@ def test_offline_and_html_api_response_keep_settings_local(settings_page):
     page.context.set_offline(False)
 
 
+def test_desktop_snapshot_keeps_the_selected_panel_after_network_recovery(settings_page):
+    from codex_bridge.desktop_assets import offline_document
+
+    page, _ = settings_page
+    url = page.url.split('#')[0]
+    original = page.request.get(url).text()
+    page.locator('[data-ws-files]').click()
+    playwright.expect(page.locator('#ws-files')).to_be_visible()
+    # The Windows host stores the document URL without its client-side fragment.
+    page.goto('about:blank')
+    page.route(url, lambda route: route.fulfill(content_type='text/html', body=offline_document(original)), times=1)
+    page.goto(url)
+    playwright.expect(page.locator('#ws-files')).to_be_visible()
+    playwright.expect(page).to_have_url(url + '#files')
+    page.goto('about:blank')
+    page.goto(url)
+    playwright.expect(page.locator('#ws-files')).to_be_visible()
+    playwright.expect(page.locator('html')).not_to_have_attribute('data-hub-offline', 'true')
+
+
 def test_old_settings_anchors_open_modern_surface(settings_page):
     page, _ = settings_page
     base = page.url.split('/conversations/')[0]

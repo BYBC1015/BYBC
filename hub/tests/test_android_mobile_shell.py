@@ -270,8 +270,8 @@ def test_apk_keeps_download_update_inside_the_existing_more_menu():
     assert "DOWNLOADS_URL" not in android
     assert "addDownloadUpdateButton" not in android
     assert "android-upgrade-fallback" not in template
-    assert 'versionCode 31' in gradle
-    assert 'versionName "0.4.0"' in gradle
+    assert 'versionCode 32' in gradle
+    assert 'versionName "0.4.1"' in gradle
     assert "Select-String -LiteralPath $GradleConfig" in build_script
     assert '[switch]$Clean' in build_script
     assert '@("clean", $BuildTask)' in build_script

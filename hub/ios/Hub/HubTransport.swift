@@ -183,7 +183,10 @@ private final class HubTransfer: NSObject, URLSessionDataDelegate, @unchecked Se
         do {
             guard let http = response as? HTTPURLResponse else { throw HubNativeError.invalidResponse }
             self.response = http
-            if http.statusCode == 401 { throw HubNativeError.unauthorized }
+            if http.statusCode == 401 {
+                guard http.mimeType == "application/json" else { throw HubNativeError.incompatibleServer }
+                throw HubNativeError.unauthorized
+            }
             guard !(300..<400).contains(http.statusCode) else { throw HubNativeError.invalidResponse }
             guard response.expectedContentLength <= Int64(limit) else { throw HubNativeError.rejected("文件或回复超过本机接收上限。") }
             if let destination {

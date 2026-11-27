@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1c1e1f"><title>Hub · 等待连接</title>
+<style>
+:root{color-scheme:dark;font:16px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;background:#1c1e1f;color:#ebeae6}
+*{box-sizing:border-box}body{margin:0}main{width:min(100%,42rem);min-height:100svh;margin:auto;padding:max(24px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:1rem}
+h1{margin:0;font-size:1.35rem}p{color:#b9c1c1;margin:0}section{margin-top:auto}textarea{width:100%;min-height:7em;border:1px solid #5c6668;border-radius:18px;padding:15px;background:#292d2f;color:inherit;font:inherit}label{display:block;margin-bottom:.5rem}
+button,a{border-radius:20px;padding:9px 16px;font:inherit;background:#dccbb3;color:#222;border:none;text-decoration:none}footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}a{background:transparent;color:#dccbb3}[hidden]{display:none}
+</style></head><body><main id="hub-offline">
+<h1 id="title">Hub</h1><p id="status" role="status">正在恢复连接…</p>
+<section id="editor" hidden><label for="draft">本机草稿</label><textarea id="draft" maxlength="8000" placeholder="发消息…"></textarea></section>
+<footer><button type="button" id="retry">重新连接</button><a id="chat" hidden>打开即时聊天</a></footer>
+</main><script>
+(async () => {
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (!registration) return;
+  const root = new URL(registration.scope), path = location.pathname.slice(root.pathname.length);
+  const scope = 'hub.phone.' + root.pathname;
+  const byId = id => document.getElementById(id);
+  const isChat = path === '' || /^instant-chat\/?$/.test(path);
+  const pages = {login:'登录', inbox:'设备收件箱', devices:'设备', downloads:'下载应用', 'settings/notifications/email':'邮件通知'};
+  const section = isChat ? '即时聊天' : location.hash === '#files' ? '项目资料' : /^#(?:settings|members|control|codex-)/.test(location.hash) ? '项目设置' : pages[path] || (path.includes('/tasks/') ? '任务' : path.includes('/conversations/') ? '项目对话' : '项目');
+  byId('title').textContent = section;
+  byId('status').textContent = isChat ? '暂时连不上 Hub，可以先写草稿。' : '暂时连不上 Hub，恢复连接后会回到此页。';
+  const chat = byId('chat'); chat.href = new URL('instant-chat', root); chat.hidden = isChat;
+  if (isChat) {
+    const input = byId('draft');
+    byId('editor').hidden = false;
+    let viewer = '', scratch = {}, original = '';
+    try {
+      viewer = sessionStorage.getItem(scope + '.viewer') || '';
+      scratch = JSON.parse(sessionStorage.getItem(scope + '.scratch') || '{}');
+      const old = viewer ? JSON.parse(sessionStorage.getItem('hub.instant.v1.' + viewer + '.' + root.pathname + 'api/instant-chat') || '{}') : {};
+      original = scratch.user === viewer ? (scratch.base || '') : old.draft || '';
+      input.value = scratch.user === viewer ? scratch.text : old.draft || '';
+    } catch {}
+    input.addEventListener('input', () => {
+      try {
+        const value = JSON.stringify({user:viewer, text:input.value, base:original});
+        sessionStorage.setItem(scope + '.scratch', value);
+        if (viewer) localStorage.setItem(scope + '.scratch.' + viewer, value);
+        byId('status').textContent = viewer ? '草稿已保存在本机，联网后可以发送。' : '草稿已保存在此标签页，登录后可以带入聊天。';
+      }
+      catch { byId('status').textContent = '当前浏览器无法保存草稿，请保留此页。'; }
+    });
+    window.addEventListener('storage', event => {
+      if (event.key === scope + '.signout') { sessionStorage.removeItem(scope + '.viewer'); location.reload(); }
+    });
+  }
+  let checking = false, delay = 2000, timer;
+  async function reconnect() {
+    clearTimeout(timer);
+    if (checking || document.hidden) return;
+    checking = true;
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 30000);
+    try {
+      const res = await fetch(location.href.split('#')[0], {cache:'no-store', credentials:'same-origin', signal:controller.signal, headers:{Accept:'text/html'}});
+      if (res.headers.has('X-Hub-Page') && (res.ok || res.status < 500) && new URL(res.url).origin === root.origin) {
+        const channel = new MessageChannel();
+        const deadline = setTimeout(() => location.reload(), 500);
+        channel.port1.onmessage = () => { clearTimeout(deadline); channel.port1.close(); location.reload(); };
+        navigator.serviceWorker.controller?.postMessage('hub-link-restored', [channel.port2]);
+        return;
+      }
+    } catch {} finally { clearTimeout(timeout); checking = false; }
+    timer = setTimeout(reconnect, delay); delay = Math.min(delay * 2, 30000);
+  }
+  function wake() { delay = 2000; reconnect(); }
+  byId('retry').onclick = wake;
+  window.addEventListener('online', wake); document.addEventListener('visibilitychange', wake);
+  timer = setTimeout(reconnect, delay);
+})();
+</script></body></html>

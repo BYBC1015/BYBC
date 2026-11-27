@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="{{ asset_path('/static/codex-reading.css') }}">
     <link rel="stylesheet" href="{{ asset_path('/static/instant-chat.css') }}">
     <script src="{{ asset_path('/static/codex-markdown.js') }}" defer></script>
+    {% if phone_client %}<script src="{{ asset_path('/static/phone-shell.js') }}" defer></script>{% endif %}
     <script src="{{ asset_path('/static/instant-chat.js') }}" defer></script>
   </head>
   <body class="ic-page">{% include "partials/instant_chat.html" %}</body>

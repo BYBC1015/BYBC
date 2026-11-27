@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Codex Hub{% endblock %}</title>
     <script src="{{ asset_path('/static/workspace-navigation.js') }}"></script>
+    {% if phone_client %}<script src="{{ asset_path('/static/phone-shell.js') }}" defer></script>{% endif %}
   <link rel="icon" href="{{ asset_path('/static/assets/codex-owl-logo-lite-20260708.png') }}">
   <link rel="stylesheet" href="{{ asset_path('/static/app.css') }}">
   {% block extra_head %}{% endblock %}
@@ -16,7 +17,7 @@
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     {% set current_path = request.url.path %}
     <header class="topbar" data-site-header>
-      <a class="brand" href="{{ app_path('/projects?list=1' if phone_client else '/projects') }}">
+      <a class="brand" href="{{ app_path('/instant-chat' if phone_client else '/projects') }}">
         <img class="brand-logo" src="{{ asset_path('/static/assets/codex-owl-logo-lite-20260708.png') }}" width="192" height="191" alt="">
         <span>Codex Hub</span>
       </a>
@@ -35,7 +36,8 @@
       </nav>
       {% if user %}
       <div class="topbar-actions">
-        <button class="ghost compact topbar-back-button" type="button" onclick="history.length > 1 ? history.back() : location.assign('{{ app_path('/projects') }}')">返回</button>
+        {% set parent_path = '/projects/' ~ project.slug if project is defined and project and current_path.rstrip('/') != '/projects/' ~ project.slug else '/inbox' if current_path.startswith('/devices/') and current_path.endswith('/inbox') else '/instant-chat' if phone_client and current_path == '/projects' else '/projects?list=1' if phone_client else '/projects' %}
+        {% if parent_path != current_path %}<a class="ghost compact topbar-back-button" href="{{ app_path(parent_path) }}">返回</a>{% endif %}
         <form method="post" action="{{ app_path('/logout') }}" class="topbar-action">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <button class="ghost compact" type="submit">退出</button>

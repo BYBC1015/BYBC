@@ -9,10 +9,16 @@
   const picker = byId('picker'), modelButton = byId('model'), modelChoice = byId('choice');
   const effortNames = {low:'Low', medium:'Medium', high:'High', xhigh:'Extra High', max:'Max'};
   const storageKey = 'hub.instant.v1.' + chat.dataset.user + '.' + chat.dataset.api;
+  const phoneScope = 'hub.phone.' + chat.dataset.api.replace(/api\/instant-chat$/, '');
   let memory = {};
-  try { memory = JSON.parse(sessionStorage.getItem(storageKey) || '{}') || {}; } catch {}
+  try {
+    memory = JSON.parse(sessionStorage.getItem(storageKey) || (standalone && localStorage.getItem(storageKey)) || '{}') || {};
+  } catch {}
+  let lastSaved = JSON.stringify(memory);
+  let editedSinceOpen = Boolean(input.value && input.value !== memory.draft);
   let room = memory.room || '', pending = memory.pending || null, sending = false;
   let options, choice, effort, loaded = false, revision = 0, pollTimer, pollDelay = 430;
+  let loading = false, recoveryTimer, recoveryDelay = 2000, needsLogin = false;
   let current = new Map();
   if (input.value) remember();
   else input.value = memory.draft || '';
@@ -21,7 +27,37 @@
     memory.room = room;
     memory.pending = pending;
     memory.draft = input.value;
-    try { sessionStorage.setItem(storageKey, JSON.stringify(memory)); } catch {}
+    const saved = JSON.stringify(memory);
+    try {
+      sessionStorage.setItem(storageKey, saved);
+      if (standalone && saved !== lastSaved) localStorage.setItem(storageKey, saved);
+      lastSaved = saved;
+    } catch {}
+  }
+  function restoreOfflineDraft() {
+    if (!standalone) return;
+    try {
+      sessionStorage.setItem(phoneScope + '.viewer', chat.dataset.user);
+      const key = phoneScope + '.scratch', durable = key + '.' + chat.dataset.user;
+      const raw = sessionStorage.getItem(key) || localStorage.getItem(durable);
+      if (!raw) return;
+      const scratch = JSON.parse(raw);
+      if ((scratch.user && scratch.user !== chat.dataset.user) || typeof scratch.text !== 'string') return;
+      const apply = () => {
+        input.value = scratch.text.slice(0, input.maxLength);
+        sessionStorage.removeItem(key);
+        if (localStorage.getItem(durable) === raw) localStorage.removeItem(durable);
+        remember(); controls();
+      };
+      if (scratch.user === chat.dataset.user && !editedSinceOpen && (input.value === scratch.base || input.value === scratch.text)) apply();
+      else if (!byId('offline-draft') && scratch.text) {
+        const take = document.createElement('button');
+        take.id = 'ic-offline-draft'; take.type = 'button'; take.className = 'ic-quiet';
+        take.textContent = '使用本页的离线草稿';
+        take.onclick = () => { apply(); take.remove(); input.focus(); };
+        byId('recover').after(take);
+      }
+    } catch {}
   }
   function id() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2,'0')).join('');
@@ -40,9 +76,10 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
-      const response = await fetch(chat.dataset.api + path, {...init, signal:controller.signal});
-      if (response.redirected || response.status === 401) throw Object.assign(new Error('登录已过期，请重新登录 Hub。'), {status:401});
+      const response = await fetch(chat.dataset.api + path, {...init, redirect:'error', signal:controller.signal});
+      if (!(response.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) throw new Error();
       const body = await response.json();
+      if (response.status === 401) throw Object.assign(new Error('登录已过期，请重新登录 Hub。'), {status:401});
       if (body.viewer !== undefined && String(body.viewer) !== chat.dataset.user) {
         throw Object.assign(new Error('Hub 登录账号已切换，请重新打开页面。'), {status:401});
       }
@@ -188,7 +225,7 @@
   }
   function schedule() {
     clearTimeout(pollTimer);
-    if (isOpen() && !document.hidden && pending && !sending) pollTimer = setTimeout(poll, pollDelay);
+    if (isOpen() && !document.hidden && pending && !sending && !needsLogin) pollTimer = setTimeout(poll, pollDelay);
   }
   async function poll() {
     const target = pending;
@@ -208,11 +245,14 @@
         return;
       }
       note(byId('status'), error.status === 401 ? error.message : error.message + ' 正在恢复消息。');
-      pollDelay = Math.min(8000, pollDelay * 2);
+      pollDelay = Math.min(30000, pollDelay * 2);
       if (error.status !== 401) schedule();
     }
   }
   async function loadChat() {
+    if (loading || sending) return;
+    clearTimeout(recoveryTimer);
+    loading = true;
     const serial = ++revision;
     byId('recover').hidden = true;
     try {
@@ -226,15 +266,24 @@
       if (receipt) accept(receipt);
       else if (active && !pending) pending = {room, request_key:active.request_key};
       loaded = true;
+      needsLogin = false;
+      recoveryDelay = 2000;
+      restoreOfflineDraft();
       note(byId('status'), '');
       remember();
       controls();
       schedule();
     } catch (error) {
       if (serial !== revision) return;
+      loaded = false; needsLogin = error.status === 401;
+      controls();
       note(byId('status'), error.message);
       byId('recover').hidden = false;
-    }
+      if (!needsLogin && isOpen() && !document.hidden) {
+        recoveryTimer = setTimeout(loadChat, recoveryDelay);
+        recoveryDelay = Math.min(recoveryDelay * 2, 30000);
+      }
+    } finally { loading = false; }
   }
   document.querySelectorAll('[data-ic-open]').forEach(button => button.addEventListener('click', event => {
     event.preventDefault();
@@ -245,12 +294,23 @@
     loadChat();
   }));
   byId('close')?.addEventListener('click', () => chat.close());
-  chat.addEventListener('close', () => { closePicker(); clearTimeout(pollTimer); remember(); });
+  chat.addEventListener('close', () => { closePicker(); clearTimeout(pollTimer); clearTimeout(recoveryTimer); remember(); });
   byId('recover').addEventListener('click', loadChat);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && isOpen()) schedule(); });
+  function reconnect() {
+    if (document.hidden || !isOpen()) { clearTimeout(pollTimer); clearTimeout(recoveryTimer); return; }
+    if (!loaded && !needsLogin) loadChat();
+    else schedule();
+  }
+  document.addEventListener('visibilitychange', reconnect);
+  window.addEventListener('online', () => { recoveryDelay = 2000; pollDelay = 430; reconnect(); });
+  window.addEventListener('offline', () => {
+    loaded = false; clearTimeout(pollTimer); clearTimeout(recoveryTimer); controls();
+    note(byId('status'), '网络已断开，可以继续写草稿。');
+    if (isOpen() && !document.hidden && !needsLogin) recoveryTimer = setTimeout(reconnect, 4000);
+  });
   window.addEventListener('pagehide', () => { if (isOpen()) remember(); });
   window.addEventListener('pageshow', event => { if (event.persisted && isOpen()) loadChat(); });
-  input.addEventListener('input', () => { controls(); remember(); });
+  input.addEventListener('input', () => { editedSinceOpen = true; controls(); remember(); });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !matchMedia('(pointer: coarse)').matches) {
       event.preventDefault();

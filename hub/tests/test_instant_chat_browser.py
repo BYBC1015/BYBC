@@ -178,8 +178,152 @@ def test_mobile_project_bookmark_survives_login_and_plain_launch_goes_to_chat(ap
         assert client.post('/login',data=login).headers['location'] == route
         assert client.get('/').headers['location'] == '/instant-chat'
         assert client.get('/projects?list=1').status_code == 200
-        assert client.get('/login?return_to=/downloads').headers['location'] == '/instant-chat'
+        assert client.get('/login?return_to=/downloads').headers['location'] == '/downloads'
         assert client.get('/',headers={'Sec-CH-UA-Mobile':'?0'}).headers['location'] == '/projects'
+
+
+@pytest.mark.parametrize('device', [None, 'Pixel 7'])
+def test_project_panel_survives_login_and_password_retry(chat_server, repo, device):
+    base, _ = chat_server
+    seed_workspace(repo, room_messages=1)
+    with pw.sync_playwright() as runner:
+        browser = runner.chromium.launch()
+        context = browser.new_context(**(runner.devices[device] if device else {}))
+        page = context.new_page()
+        try:
+            page.goto(base + '/projects/workspace-team?view=archive#members')
+            page.locator('[name=username]').fill('owner')
+            page.locator('[name=password]').fill('incorrect')
+            page.locator('button[type=submit]').click()
+            pw.expect(page.get_by_role('alert')).to_be_visible()
+            page.locator('[name=username]').fill('owner')
+            page.locator('[name=password]').fill('owner-password')
+            page.locator('button[type=submit]').click()
+            pw.expect(page).to_have_url(base + '/projects/workspace-team#settings=connections')
+            pw.expect(page.locator('#ws-settings-tab-connections')).to_have_attribute('aria-selected', 'true')
+        finally:
+            browser.close()
+
+
+@pytest.fixture
+def phone_connection(chat_server):
+    import http.client
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit
+
+    upstream, calls = chat_server
+    origin = urlsplit(upstream)
+    disconnected = threading.Event()
+
+    class MobileLink(BaseHTTPRequestHandler):
+        def forward(self):
+            if disconnected.is_set():
+                self.close_connection = True
+                return
+            link = http.client.HTTPConnection(origin.hostname, origin.port, timeout=10)
+            try:
+                body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                link.request(self.command, self.path, body, dict(self.headers))
+                reply = link.getresponse()
+                data = reply.read()
+                self.send_response(reply.status)
+                for key, value in reply.getheaders():
+                    if key.lower() not in {'connection','transfer-encoding','content-length','date','server'}:
+                        self.send_header(key, value)
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            finally:
+                link.close()
+
+        do_GET = do_POST = forward
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), MobileLink) as gateway:
+        thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f'http://127.0.0.1:{gateway.server_port}', calls, disconnected
+        finally:
+            gateway.shutdown()
+            thread.join(3)
+
+
+@pytest.mark.parametrize('engine,device', [('chromium','Pixel 7'), ('webkit','iPhone 13')])
+def test_offline_chat_draft_and_project_destination_recover_without_sending(phone_connection, repo, engine, device):
+    from pathlib import Path
+    base, calls, disconnected = phone_connection
+    seed_workspace(repo, room_messages=1)
+    with pw.sync_playwright() as runner:
+        browser_type = getattr(runner, engine)
+        if engine == 'webkit' and not Path(browser_type.executable_path).exists():
+            pytest.skip('Playwright WebKit is not installed in this browser directory')
+        browser = browser_type.launch()
+        context = browser.new_context(**runner.devices[device])
+        page = context.new_page()
+        try:
+            page.goto(base + '/instant-chat')
+            page.locator('[name=username]').fill('owner')
+            page.locator('[name=password]').fill('owner-password')
+            page.locator('button[type=submit]').click()
+            pw.expect(page.locator('#ic-model')).to_be_enabled()
+            page.wait_for_function('navigator.serviceWorker.controller !== null')
+            page.locator('#ic-text').fill('出门前写的草稿')
+            disconnected.set()
+            if engine == 'chromium':
+                context.set_offline(True)
+            page.reload()
+            pw.expect(page.locator('#draft')).to_have_value('出门前写的草稿')
+            page.locator('#draft').fill('地铁上补充的要求')
+            page.goto(base + '/projects/workspace-team#files')
+            pw.expect(page.get_by_role('heading')).to_have_text('项目资料')
+            disconnected.clear()
+            if engine == 'chromium':
+                context.set_offline(False)
+            pw.expect(page.locator('#ws-files')).to_be_visible(timeout=20000)
+            pw.expect(page).to_have_url(base + '/projects/workspace-team#files')
+            page.goto(base + '/instant-chat')
+            pw.expect(page.locator('#ic-text')).to_have_value('地铁上补充的要求')
+            pw.expect(page.locator('#ic-send')).to_be_enabled()
+            assert calls == []
+            cached = page.evaluate("""async () => {
+                const results = [];
+                for (const key of await caches.keys()) for (const item of await (await caches.open(key)).keys()) results.push(new URL(item.url).pathname);
+                return results;
+            }""")
+            assert cached == ['/static/phone-offline.html']
+        finally:
+            browser.close()
+
+
+def test_wifi_login_response_recovers_in_place_without_sending(chat_server, repo):
+    base, calls = chat_server
+    with pw.sync_playwright() as runner:
+        browser = runner.chromium.launch()
+        context = browser.new_context(**runner.devices['Pixel 7'], service_workers='block')
+        page = context.new_page()
+        interrupted = []
+        def network(route):
+            if interrupted:
+                route.continue_()
+            else:
+                interrupted.append(route.request.method)
+                route.fulfill(status=401, content_type='text/html', body='<title>Wi-Fi login</title>')
+        page.route('**/api/instant-chat', network)
+        try:
+            page.goto(base + '/instant-chat')
+            page.locator('[name=username]').fill('owner')
+            page.locator('[name=password]').fill('owner-password')
+            page.locator('button[type=submit]').click()
+            pw.expect(page.locator('#ic-status')).to_contain_text('暂时无法连接')
+            page.locator('#ic-text').fill('边等边写')
+            pw.expect(page.locator('#ic-model')).to_be_enabled(timeout=12000)
+            pw.expect(page.locator('#ic-text')).to_have_value('边等边写')
+            assert interrupted == ['GET'] and calls == []
+        finally:
+            browser.close()
 
 
 def test_slow_chat_script_preserves_the_first_click_and_early_input(chat_server, repo):

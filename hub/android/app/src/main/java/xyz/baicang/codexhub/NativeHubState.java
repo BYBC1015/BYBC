@@ -22,6 +22,9 @@ final class NativeHubState {
     }
     void signOut() { identify(endpoint, "", ""); authEpoch++; }
     boolean open(Screen screen) { return go(new Route(screen,project,conversation,0)); }
+    boolean openProjectScreen(Screen screen,String slug,long room,long detail) {
+        return go(new Route(screen,slug,Math.max(0,room),detail));
+    }
     boolean detail(Screen screen,long id) { return go(new Route(screen,project,conversation,id)); }
     void room(String project, long conversation) {
         go(new Route(Screen.CHAT,project,Math.max(0,conversation),0));
