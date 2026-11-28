@@ -13,9 +13,14 @@
   <form id="ic-compose" class="ic-compose">
     <p id="ic-status" class="ic-status" role="status" hidden></p>
     <button id="ic-recover" type="button" class="ic-quiet" hidden>重新连接</button>
+    <div id="ic-attachments" class="ic-attachments" aria-label="待发送附件" hidden></div>
     <label class="ic-sr" for="ic-text">消息</label>
-    <textarea id="ic-text" rows="2" maxlength="8000" placeholder="发消息…"{% if not standalone_chat %} autofocus{% endif %}></textarea>
+    <textarea id="ic-text" rows="2" maxlength="8000" placeholder="发消息，或粘贴图片…"{% if not standalone_chat %} autofocus{% endif %}></textarea>
     <div class="ic-tools">
+      <input id="ic-files" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff,.pdf,.txt,.md,.csv,.json,.log,.py,.js,.ts,.yaml,.yml,.xml,.html,.css,.sql" hidden>
+      <button type="button" id="ic-attach" class="ic-quiet ic-attach" aria-label="添加图片或文件" title="添加图片、PDF 或文本文件（最多 4 个，单个 20 MB）">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20.5 11.5-8 8a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.9-2.9l8-8"/></svg>
+      </button>
       <button type="button" id="ic-model" class="ic-model" aria-expanded="false" aria-controls="ic-picker">当前模型 ▾</button>
       <button type="submit" id="ic-send" class="ic-send" aria-label="发送消息" disabled>↑</button>
     </div>

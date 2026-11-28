@@ -47,6 +47,8 @@ def initialize_instant_chat(db):
         );
         CREATE TABLE IF NOT EXISTS hub_instant_device_presence (device_id INTEGER PRIMARY KEY, seen REAL NOT NULL);
     """)
+    from .instant_attachments import initialize_attachments
+    initialize_attachments(db)
 
 
 class ChatError(Exception):
@@ -73,7 +75,9 @@ def selection(data):
 
 class InstantChat:
     def __init__(self, settings, *, transport=None):
+        from .instant_attachments import AttachmentStore
         self.settings = settings
+        self.attachments = AttachmentStore(settings)
         self.transport = transport
         self.jobs = set()
         self.wake = asyncio.Event()
@@ -181,7 +185,11 @@ class InstantChat:
             room = last['room'] if last else None
         turns = db.execute(f'SELECT {TURN_FIELDS} FROM hub_instant_turns WHERE user_id=? AND room=? ORDER BY id DESC LIMIT 50',
                            (user['id'], room)).fetchall()
-        return dict(room=room, turns=[dict(r) for r in reversed(turns)])
+        return dict(room=room, turns=[self.decorate(db, user['id'], r) for r in reversed(turns)])
+
+    def decorate(self, db, user_id, row):
+        return {**dict(row), 'attachments': [self.attachments.public(item)
+                for item in self.attachments.for_turn(db, user_id, row['id'])]}
 
     def turn(self, repo, user_id, key):
         with repo.connection:
@@ -190,14 +198,16 @@ class InstantChat:
                                       (user_id, key)).fetchone()
         if not row:
             raise ChatError(404, '没有找到这条消息。')
-        return dict(row)
+        return self.decorate(repo.connection, user_id, row)
 
     def start(self, repo, user, data):
+        from .instant_attachments import attachment_ids
         room, request_key = identifier(data.get('room')), identifier(data.get('request_key'))
         choice, effort = selection(data)
+        files = attachment_ids(data)
         question = data.get('text')
-        if not isinstance(question, str) or not 0 < len(question.strip()) <= MAX_QUESTION:
-            raise ChatError(422, '请输入 1 至 8000 个字符。')
+        if not isinstance(question, str) or len(question.strip()) > MAX_QUESTION or (not question.strip() and not files):
+            raise ChatError(422, '请填写消息或添加附件，文字最多 8000 个字符。')
         question = question.strip()
         provider = MODELS[choice][0]
         model = self.settings.deepseek_model if provider == 'deepseek' else choice
@@ -208,12 +218,15 @@ class InstantChat:
             existing = db.execute(f'SELECT {TURN_FIELDS} FROM hub_instant_turns WHERE user_id=? AND request_key=?',
                                   (user['id'], request_key)).fetchone()
             if existing:
-                if (existing['room'], existing['question'], existing['choice'], existing['effort']) != (room, question, choice, effort):
+                receipt = self.decorate(db, user['id'], existing)
+                if ((existing['room'], existing['question'], existing['choice'], existing['effort']) != (room, question, choice, effort)
+                        or [item['id'] for item in receipt['attachments']] != files):
                     raise ChatError(409, '这条消息的编号已被使用。')
-                return dict(existing)
+                return receipt
             if db.execute("SELECT 1 FROM hub_instant_turns WHERE user_id=? AND room=? AND state='running'",
                           (user['id'], room)).fetchone():
                 raise ChatError(409, '这段对话正在回复，请等待本次回复结束。')
+            self.attachments.validate(db, user['id'], files, provider)
             key, shared = self._key(user, self._preferences(user['id']), provider)
             if not key:
                 raise ChatError(422, '此 API 尚未配置密钥，请打开聊天预设。')
@@ -232,31 +245,42 @@ class InstantChat:
                 (user_id,room,request_key,choice,provider,model,effort,shared_key,question,created_at,touched)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (user['id'], room, request_key, choice, provider, model, effort,
                                                     int(shared), question, utc_now(), time.time())).lastrowid
+            db.executemany('INSERT INTO hub_instant_turn_attachments VALUES (?,?,?,?)',
+                           [(turn_id, user['id'], key, index) for index, key in enumerate(files)])
             device_id = self.route_device(user, provider)
             if device_id:
                 if not self.device_online(db, device_id):
                     raise ChatError(424, 'OpenAI 连接电脑当前离线。草稿已保留，可以稍后发送或切换 API。')
                 db.execute('INSERT INTO hub_instant_device_jobs(turn_id,device_id) VALUES(?,?)', (turn_id,device_id))
+            # Validate materialization before committing a running turn. Read failures must not strand the room.
+            payload = self.payload(db,user['id'],room,turn_id,question,provider,model,effort)
         if device_id:
             self.wake.set()
             return self.turn(repo,user['id'],request_key)
-        payload = self.payload(db,user['id'],room,turn_id,question,provider,model,effort)
         job = asyncio.create_task(self._generate(turn_id, endpoint, key, payload))
         self.jobs.add(job)
         job.add_done_callback(self.jobs.discard)
         return self.turn(repo, user['id'], request_key)
 
     def payload(self,db,user_id,room,turn_id,question,provider,model,effort):
-        history = db.execute("""SELECT question,answer FROM hub_instant_turns WHERE user_id=? AND room=?
+        from .instant_attachments import MAX_CONTEXT_BYTES
+        history = db.execute("""SELECT id,question,answer FROM hub_instant_turns WHERE user_id=? AND room=?
             AND id<? AND state='done' ORDER BY id DESC LIMIT ?""",
             (user_id,room,turn_id,self.settings.server_ai_history_entries)).fetchall()
-        messages = [{'role':'user', 'content':question}]
+        files = self.attachments.for_turn(db,user_id,turn_id)
+        messages = [{'role':'user', 'content':self.attachments.content(user_id,question,files,provider)}]
+        file_budget = MAX_CONTEXT_BYTES - sum(row['model_size'] for row in files)
         budget = self.settings.server_ai_max_context_chars - len(question)
+        budget -= sum(row['model_size'] for row in files if row['kind'] == 'text')
         for pair in history:
+            files = self.attachments.for_turn(db,user_id,pair['id'])
+            file_budget -= sum(row['model_size'] for row in files)
             budget -= len(pair['question']) + len(pair['answer'])
-            if budget < 0:
+            budget -= sum(row['model_size'] for row in files if row['kind'] == 'text')
+            if budget < 0 or file_budget < 0:
                 break
-            messages[:0] = [{'role':'user', 'content':pair['question']}, {'role':'assistant', 'content':pair['answer']}]
+            messages[:0] = [{'role':'user', 'content':self.attachments.content(user_id,pair['question'],files,provider)},
+                           {'role':'assistant', 'content':pair['answer']}]
         payload = {'model':model, 'messages':messages, 'stream':True}
         if provider == 'openai':
             payload.update(max_completion_tokens=self.settings.server_ai_max_output_tokens, reasoning_effort=effort, store=False)
@@ -284,10 +308,14 @@ class InstantChat:
             if not key:
                 db.execute("UPDATE hub_instant_turns SET state='error',error='所选密钥已移除。' WHERE id=?", (row['id'],))
                 return None
+            try:
+                payload = self.payload(db,user['id'],row['room'],row['id'],row['question'],'openai',row['model'],row['effort'])
+            except ChatError as exc:
+                db.execute("UPDATE hub_instant_turns SET state='error',error=? WHERE id=?", (str(exc),row['id']))
+                return None
             claim = secrets.token_urlsafe(24)
             db.execute('UPDATE hub_instant_device_jobs SET claim=? WHERE turn_id=?', (claim,row['id']))
             db.execute('UPDATE hub_instant_turns SET touched=? WHERE id=?', (time.time(),row['id']))
-            payload = self.payload(db,user['id'],row['room'],row['id'],row['question'],'openai',row['model'],row['effort'])
             return dict(turn_id=row['id'],claim=claim,payload=payload,key=key,
                         timeout=self.settings.server_ai_request_timeout_seconds)
 
@@ -346,6 +374,7 @@ async def completion_updates(endpoint, key, payload, timeout, *, transport=None,
                 async with client.stream('POST', endpoint, json=payload, headers={'Authorization':'Bearer '+key}) as response:
                     if response.status_code != 200:
                         raise ChatError(response.status_code, {
+                            400:'模型未能接收这条消息，请检查附件格式或切换模型。',
                             401:'API 密钥无效，请更新聊天预设。', 403:'此 API 密钥没有所选模型的权限。',
                             404:'此 API 无法使用所选模型。', 402:'API 额度不足，请检查余额或切换模型。',
                             429:'API 额度不足或请求过于频繁，可稍后再试或切换模型。'

@@ -1,9 +1,12 @@
 import asyncio
+from urllib.parse import unquote
 
+import anyio
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .instant_chat import ChatError, InstantChat, identifier
+from .instant_attachments import MAX_FILE_BYTES
 from .mobile_routes import object_body
 
 
@@ -12,6 +15,7 @@ def register_instant_chat_routes(app):
 
     chat = InstantChat(app.state.settings)
     app.state.instant_chat = chat
+    upload_slot = asyncio.Semaphore(1)
     app.router.add_event_handler('shutdown', chat.stop)
 
     def private(data, status=200):
@@ -26,6 +30,41 @@ def register_instant_chat_routes(app):
         verify_csrf_token(request, request.headers.get('x-csrf-token', ''))
         data = await object_body(request)
         return require_user(request), data
+
+    @app.post('/api/instant-chat/attachments/{key}')
+    async def upload(request: Request, key: str):
+        user = require_user(request)
+        verify_csrf_token(request, request.headers.get('x-csrf-token', ''))
+        identifier(key)
+        name = unquote(request.headers.get('x-file-name', ''))
+        # Bound both compressed input and image decode concurrency on the small Hub server.
+        async with upload_slot:
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > MAX_FILE_BYTES:
+                    raise ChatError(413, '单个文件请控制在 20 MB 以内。')
+                raw.extend(chunk)
+            result = await anyio.to_thread.run_sync(chat.attachments.save, get_repo(request).connection,
+                                                    user['id'], key, name, bytes(raw))
+        return private({'attachment':result, 'viewer':user['id']})
+
+    @app.get('/api/instant-chat/attachments/{key}')
+    def attachment_receipt(request: Request, key: str):
+        user = require_user(request)
+        return private({'attachment':chat.attachments.receipt(get_repo(request).connection,user['id'],key),
+                        'viewer':user['id']})
+
+    @app.get('/api/instant-chat/attachments/{key}/content')
+    def attachment_content(request: Request, key: str, download: bool = False):
+        user = require_user(request)
+        item = chat.attachments.get(get_repo(request).connection,user['id'],key)
+        original = download or item['kind'] != 'image'
+        path = chat.attachments.path(user['id'],key,original=original)
+        if not path.is_file():
+            raise ChatError(404, '附件文件暂时无法读取，请重新添加。')
+        return FileResponse(path, media_type='application/octet-stream' if original else 'image/jpeg',
+                            filename=item['name'] if original else None,
+                            headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
     @app.get('/api/instant-chat')
     def get_chat(request: Request, room: str | None = None):

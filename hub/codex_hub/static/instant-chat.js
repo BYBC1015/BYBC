@@ -17,6 +17,8 @@
   let lastSaved = JSON.stringify(memory);
   let editedSinceOpen = Boolean(input.value && input.value !== memory.draft);
   let room = memory.room || '', pending = memory.pending || null, sending = false;
+  let attachments = Array.isArray(memory.attachments) ? memory.attachments.slice(0,4).filter(item =>
+    item && /^[a-zA-Z0-9_-]{12,80}$/.test(item.id)).map(item => ({...item, state:'checking'})) : [];
   let options, choice, effort, loaded = false, revision = 0, pollTimer, pollDelay = 430;
   let loading = false, recoveryTimer, recoveryDelay = 2000, needsLogin = false;
   let current = new Map();
@@ -27,6 +29,7 @@
     memory.room = room;
     memory.pending = pending;
     memory.draft = input.value;
+    memory.attachments = attachments.map(({id,name,size,kind,state}) => ({id,name,size,kind,state}));
     const saved = JSON.stringify(memory);
     try {
       sessionStorage.setItem(storageKey, saved);
@@ -69,12 +72,18 @@
   async function api(path, method = 'GET', data, refresh = true) {
     const init = {method, credentials:'same-origin', cache:'no-store', headers:{Accept:'application/json'}};
     if (data) {
-      init.headers['Content-Type'] = 'application/json';
       init.headers['X-CSRF-Token'] = chat.dataset.csrf;
-      init.body = JSON.stringify(data);
+      if (data instanceof File) {
+        init.headers['Content-Type'] = 'application/octet-stream';
+        init.headers['X-File-Name'] = encodeURIComponent(data.name);
+        init.body = data;
+      } else {
+        init.headers['Content-Type'] = 'application/json';
+        init.body = JSON.stringify(data);
+      }
     }
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
+    const timeout = setTimeout(() => controller.abort(), data instanceof File ? 60000 : 12000);
     try {
       const response = await fetch(chat.dataset.api + path, {...init, redirect:'error', signal:controller.signal});
       if (!(response.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) throw new Error();
@@ -113,8 +122,100 @@
     const item = options?.choices.find(entry => entry.id === choice);
     modelButton.textContent = item ? item.label + (item.provider === 'openai' ? ' ' + effortNames[effort] : '') + ' ▾' : '当前模型 ▾';
     modelButton.disabled = !item;
-    byId('send').disabled = !loaded || !item || sending || !!pending || !input.value.trim();
+    byId('send').disabled = !loaded || !item || sending || !!pending || (!input.value.trim() && !attachments.length)
+      || attachments.some(file => file.state !== 'ready');
+    byId('attach').disabled = byId('files').disabled = sending || !!pending || attachments.length >= 4;
   }
+  const attachmentUrl = (item, download = false) => chat.dataset.api + '/attachments/' + encodeURIComponent(item.id)
+    + '/content' + (download ? '?download=true' : '');
+  function renderAttachments() {
+    const list = byId('attachments');
+    list.hidden = !attachments.length;
+    list.replaceChildren(...attachments.map(item => {
+      const card = document.createElement('div'); card.className = 'ic-attachment';
+      if (item.preview || (item.kind === 'image' && item.state === 'ready')) {
+        const image = document.createElement('img');
+        image.src = item.preview || attachmentUrl(item); image.alt = item.name; card.append(image);
+      }
+      const info = document.createElement('div'); info.className = 'ic-file-info';
+      const name = document.createElement('strong'); name.textContent = item.name; name.title = item.name;
+      const status = document.createElement('small');
+      status.textContent = item.state === 'ready' ? (item.size / 1024).toFixed(0) + ' KB · 已添加'
+        : item.state === 'uploading' ? '正在上传…' : item.state === 'checking' ? '正在恢复附件…' : item.error || '上传失败';
+      if (item.state === 'error') status.className = 'ic-file-error';
+      info.append(name,status);
+      if (item.state === 'error') {
+        const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'ic-quiet ic-file-retry';
+        retry.textContent = item.file ? '重试上传' : '重新检查'; retry.onclick = () => item.file ? upload(item) : recoverAttachment(item);
+        info.append(retry);
+      }
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'ic-quiet';
+      remove.textContent = '×'; remove.setAttribute('aria-label','移除 ' + item.name);
+      remove.disabled = sending || !!pending;
+      remove.onclick = () => {
+        attachments = attachments.filter(file => file !== item);
+        if (item.preview) URL.revokeObjectURL(item.preview);
+        changedAttachments();
+      };
+      card.append(info,remove); return card;
+    }));
+  }
+  function changedAttachments() { renderAttachments(); controls(); remember(); }
+  async function recoverAttachment(item) {
+    if (!attachments.includes(item)) return;
+    item.state = 'checking'; changedAttachments();
+    try {
+      const data = await api('/attachments/' + encodeURIComponent(item.id));
+      Object.assign(item, data.attachment, {state:'ready'});
+    } catch (error) {
+      item.state = 'error';
+      item.error = error.status === 404 ? (item.file ? '尚未上传成功，请重试。' : '文件未上传成功，请移除后重新选择。') : error.message;
+    }
+    changedAttachments();
+  }
+  async function upload(item) {
+    if (!attachments.includes(item)) return;
+    item.state = 'uploading'; changedAttachments();
+    try {
+      const data = await api('/attachments/' + encodeURIComponent(item.id), 'POST', item.file);
+      Object.assign(item, data.attachment, {state:'ready'});
+    } catch (error) {
+      if (!error.status || error.status >= 500) {
+        // Check a possibly lost receipt before offering an explicit retry with the same upload ID.
+        await recoverAttachment(item); return;
+      }
+      item.state = 'error'; item.error = error.message;
+    }
+    changedAttachments();
+  }
+  function addFiles(files) {
+    if (sending || pending) { note(byId('status'), '请等待本次消息发送结束，再添加附件。'); return; }
+    for (const file of files) {
+      if (attachments.length >= 4) { note(byId('status'), '每条消息最多添加 4 个附件。'); break; }
+      if (!file.size || file.size > 20 * 1024 * 1024) { note(byId('status'), '文件不能为空，单个文件请控制在 20 MB 以内。'); continue; }
+      const item = {id:id(),name:file.name,size:file.size,kind:file.type.startsWith('image/') ? 'image' : 'file',
+        state:'uploading', file, preview:file.type.startsWith('image/') ? URL.createObjectURL(file) : ''};
+      attachments.push(item); upload(item);
+    }
+    changedAttachments();
+  }
+  byId('attach').addEventListener('click', () => byId('files').click());
+  byId('files').addEventListener('change', event => { addFiles(Array.from(event.target.files)); event.target.value = ''; });
+  byId('compose').addEventListener('paste', event => {
+    const files = Array.from(event.clipboardData?.files || []);
+    if (files.length) { event.preventDefault(); addFiles(files); }
+  });
+  let dragDepth = 0;
+  chat.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); });
+  chat.addEventListener('dragenter', event => {
+    if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); dragDepth++; byId('compose').classList.add('ic-dragging'); }
+  });
+  chat.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; byId('compose').classList.remove('ic-dragging'); } });
+  chat.addEventListener('drop', event => {
+    if (event.dataTransfer?.files.length) {
+      event.preventDefault(); dragDepth = 0; byId('compose').classList.remove('ic-dragging'); addFiles(Array.from(event.dataTransfer.files));
+    }
+  });
   function applyOptions(data, useDefault = false) {
     options = data;
     const preset = data.default_choice + '/' + data.default_effort;
@@ -189,7 +290,7 @@
     if (!element) {
       element = document.createElement('article');
       element.className = 'ic-turn';
-      for (const [tag, name] of [['p','ic-question'],['span','ic-by'],['div','ic-answer'],['small','ic-message-note']]) {
+      for (const [tag, name] of [['p','ic-question'],['div','ic-turn-files'],['span','ic-by'],['div','ic-answer'],['small','ic-message-note']]) {
         const child = document.createElement(tag);
         child.className = name;
         element.append(child);
@@ -197,8 +298,24 @@
       byId('turns').append(element);
       current.set(turn.request_key, element);
     }
-    const [question, author, answer, state] = element.children;
+    const [question, files, author, answer, state] = element.children;
     question.textContent = turn.question;
+    question.hidden = !turn.question;
+    const signature = JSON.stringify(turn.attachments || []);
+    if (files.dataset.signature !== signature) {
+      files.dataset.signature = signature;
+      files.replaceChildren(...(turn.attachments || []).map(item => {
+        const card = document.createElement('div'); card.className = 'ic-turn-file';
+        if (item.kind === 'image') {
+          const preview = document.createElement('a'); preview.href = attachmentUrl(item); preview.target = '_blank'; preview.rel = 'noopener';
+          const image = document.createElement('img'); image.src = attachmentUrl(item); image.alt = item.name; image.loading = 'lazy';
+          preview.append(image); card.append(preview);
+        }
+        const download = document.createElement('a'); download.href = attachmentUrl(item,true); download.download = item.name;
+        download.textContent = item.name + ' · 下载'; card.append(download); return card;
+      }));
+      files.hidden = !(turn.attachments || []).length;
+    }
     author.textContent = (options?.choices.find(item => item.id === turn.choice)?.label || turn.model) + (turn.effort ? ' · ' + (effortNames[turn.effort] || turn.effort) : '');
     if (turn.state === 'done' && window.CodexMarkdown && !answer.dataset.formatted) {
       answer.replaceChildren(window.CodexMarkdown.renderMarkdown(turn.answer));
@@ -214,7 +331,15 @@
     if (turn.room !== room) return;
     const original = pending;
     pending = turn.state === 'running' ? {request_key:turn.request_key, room} : null;
-    if (original?.text && input.value === original.text) input.value = '';
+    if (typeof original?.text === 'string' && input.value.trim() === original.text) input.value = '';
+    if (original?.attachments) {
+      attachments = attachments.filter(item => {
+        if (!original.attachments.includes(item.id)) return true;
+        if (item.preview) URL.revokeObjectURL(item.preview);
+        return false;
+      });
+      renderAttachments();
+    }
     byId('recover').hidden = true;
     note(byId('status'), '');
     draw(turn);
@@ -237,7 +362,7 @@
       if (pending?.request_key !== target.request_key) return;
       if (error.status === 404) {
         // A lost POST response may race this GET. The next explicit send reuses its original request key.
-        if (target.text) { memory.retry = target; if (!input.value) input.value = target.text; }
+        if (typeof target.text === 'string') { memory.retry = target; if (!input.value) input.value = target.text; }
         pending = null;
         remember();
         controls();
@@ -269,6 +394,7 @@
       needsLogin = false;
       recoveryDelay = 2000;
       restoreOfflineDraft();
+      for (const item of attachments) if (item.state === 'checking') recoverAttachment(item);
       note(byId('status'), '');
       remember();
       controls();
@@ -324,16 +450,24 @@
       note(byId('status'), '此 API 需要密钥，请打开预设配置，或切换模型。');
       return;
     }
+    if (options.choices.find(item => item.id === choice)?.provider !== 'openai'
+        && attachments.some(item => item.kind !== 'text')) {
+      note(byId('status'), '当前模型不能读取图片或 PDF，请切换到 GPT，附件会保留。');
+      return;
+    }
     const text = input.value.trim();
     const previous = memory.retry;
     const selectedEffort = options.choices.find(item => item.id === choice).provider === 'openai' ? effort : '';
+    const files = attachments.map(item => item.id);
     const requestKey = previous?.room === room && previous.text === text && previous.choice === choice && previous.effort === selectedEffort
+      && JSON.stringify(previous.attachments || []) === JSON.stringify(files)
       ? previous.request_key : id();
-    pending = {room, request_key:requestKey, choice, effort:selectedEffort, text};
+    pending = {room, request_key:requestKey, choice, effort:selectedEffort, text, attachments:files};
     delete memory.retry;
     sending = true;
     remember();
     controls();
+    renderAttachments();
     note(byId('status'), '正在发送…');
     try {
       const result = await api('/turns','POST',pending);
@@ -347,7 +481,7 @@
         pending = null;
         if (error.status === 409) await loadChat();
       }
-    } finally { sending = false; remember(); controls(); schedule(); }
+    } finally { sending = false; remember(); controls(); renderAttachments(); schedule(); }
   });
 
   function prefFields() {
@@ -394,6 +528,6 @@
     } catch (error) { note(byId('prefs-status'), error.message); }
     finally { byId('save').disabled = false; }
   });
-  controls();
+  controls(); renderAttachments();
   if (standalone) { fitViewport(); loadChat(); }
 })();

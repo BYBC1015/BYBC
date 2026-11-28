@@ -40,6 +40,22 @@
 .ic-compose textarea { display:block; field-sizing:content; resize:none; border:none; border-radius:8px; width:100%; box-sizing:border-box; background:transparent; color:var(--ic-text); font:inherit; padding:4px 7px; min-height:46px; max-height:17dvh; }
 #ic-compose textarea:is(:focus,:focus-visible) { outline:none; box-shadow:none; }
 .ic-tools { display:flex; align-items:center; justify-content:flex-end; gap:6px; }
+.ic-attach { display:grid; place-items:center; margin-right:auto; width:40px; height:40px; flex-shrink:0; }
+.ic-attach:disabled { opacity:.45; cursor:default; }
+.ic-attachments { display:flex; gap:8px; overflow-x:auto; max-height:112px; padding:3px 2px 6px; }
+.ic-attachment { display:flex; align-items:center; gap:8px; flex:0 0 auto; width:210px; max-width:85%; min-width:0; padding:7px; border:1px solid var(--ic-line); border-radius:13px; background:#343737; box-sizing:border-box; }
+.ic-attachment img { width:48px; height:48px; object-fit:cover; border-radius:7px; flex:none; }
+.ic-file-info { min-width:0; flex:1; font-size:12px; }
+.ic-file-info strong { display:block; font-weight:600; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.ic-file-info small { display:block; color:var(--ic-muted); line-height:1.4; }
+.ic-file-info .ic-file-error { color:#f0c5af; }
+.ic-attachment button { padding:4px 6px; min-height:32px; flex:none; }
+.ic-attachment .ic-file-retry { font:inherit; text-decoration:underline; padding:2px 0; color:#e3d3bb; }
+.ic-turn-files { display:flex; flex-wrap:wrap; align-self:flex-end; justify-content:flex-end; gap:8px; max-width:92%; }
+.ic-turn-file { display:grid; gap:5px; max-width:220px; min-width:0; padding:8px; border:1px solid var(--ic-line); border-radius:14px; background:#292e2d; }
+.ic-turn-file img { display:block; width:100%; max-height:220px; object-fit:contain; border-radius:8px; }
+.ic-turn-file a { font-size:12px; color:#d6e3ed; overflow-wrap:anywhere; }
+.ic-compose.ic-dragging { border-color:#dfceb7; box-shadow:0 0 0 2px #dfceb733; }
 .ic-model { font-size:13px; font-weight:620; }
 .ic-send,.ic-save { color:#201e1b; background:#dfceb7; font-weight:700; }
 .ic-send { display:grid; place-items:center; width:36px; height:36px; line-height:1; border-radius:50%; font-size:22px; padding:0; }
@@ -71,6 +87,9 @@
   .ic-head { padding:calc(8px + env(safe-area-inset-top)) 12px 8px; }
   .ic-head button,.ic-model,.ic-send { min-height:44px; }
   .ic-send { width:44px; }
+  .ic-attach { width:44px; height:44px; }
+  .ic-attachment { width:200px; padding:5px; }
+  .ic-attachment button { min-width:36px; min-height:36px; }
   .ic-compose { margin:0 8px calc(8px + env(safe-area-inset-bottom)); }
   .ic-compose textarea,.ic-prefs select,.ic-prefs input,.ic-picker select { font-size:16px; }
 }
