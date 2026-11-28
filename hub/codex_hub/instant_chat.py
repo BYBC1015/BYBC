@@ -46,6 +46,11 @@ def initialize_instant_chat(db):
             device_id INTEGER NOT NULL REFERENCES devices(id), claim TEXT, seq INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS hub_instant_device_presence (device_id INTEGER PRIMARY KEY, seen REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS hub_instant_image_workers (device_id INTEGER PRIMARY KEY, seen REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS hub_instant_progress (
+            turn_id INTEGER PRIMARY KEY REFERENCES hub_instant_turns(id) ON DELETE CASCADE,
+            stage TEXT NOT NULL DEFAULT 'thinking'
+        );
     """)
     from .instant_attachments import initialize_attachments
     initialize_attachments(db)
@@ -89,7 +94,7 @@ class InstantChat:
 
     @staticmethod
     def device_online(db, device_id):
-        return bool(db.execute('SELECT 1 FROM hub_instant_device_presence WHERE device_id=? AND seen>?',
+        return bool(db.execute('SELECT 1 FROM hub_instant_image_workers WHERE device_id=? AND seen>?',
                                (device_id, time.time()-45)).fetchone())
 
     def _preferences_path(self, user_id):
@@ -188,8 +193,11 @@ class InstantChat:
         return dict(room=room, turns=[self.decorate(db, user['id'], r) for r in reversed(turns)])
 
     def decorate(self, db, user_id, row):
+        progress=db.execute('SELECT stage FROM hub_instant_progress WHERE turn_id=?',(row['id'],)).fetchone()
         return {**dict(row), 'attachments': [self.attachments.public(item)
-                for item in self.attachments.for_turn(db, user_id, row['id'])]}
+                for item in self.attachments.for_turn(db, user_id, row['id'])],
+                'outputs':[self.attachments.public(item) for item in self.attachments.outputs(db,user_id,row['id'])],
+                'stage':progress['stage'] if progress else 'thinking'}
 
     def turn(self, repo, user_id, key):
         with repo.connection:
@@ -247,6 +255,7 @@ class InstantChat:
                                                     int(shared), question, utc_now(), time.time())).lastrowid
             db.executemany('INSERT INTO hub_instant_turn_attachments VALUES (?,?,?,?)',
                            [(turn_id, user['id'], key, index) for index, key in enumerate(files)])
+            db.execute('INSERT INTO hub_instant_progress(turn_id) VALUES (?)',(turn_id,))
             device_id = self.route_device(user, provider)
             if device_id:
                 if not self.device_online(db, device_id):
@@ -274,13 +283,19 @@ class InstantChat:
         budget -= sum(row['model_size'] for row in files if row['kind'] == 'text')
         for pair in history:
             files = self.attachments.for_turn(db,user_id,pair['id'])
+            outputs = self.attachments.outputs(db,user_id,pair['id'])
             file_budget -= sum(row['model_size'] for row in files)
+            file_budget -= sum(row['model_size'] for row in outputs)
             budget -= len(pair['question']) + len(pair['answer'])
             budget -= sum(row['model_size'] for row in files if row['kind'] == 'text')
             if budget < 0 or file_budget < 0:
                 break
-            messages[:0] = [{'role':'user', 'content':self.attachments.content(user_id,pair['question'],files,provider)},
-                           {'role':'assistant', 'content':pair['answer']}]
+            previous = [{'role':'user', 'content':self.attachments.content(user_id,pair['question'],files,provider)},
+                        {'role':'assistant', 'content':pair['answer'] or ('图片已生成。' if outputs else '')}]
+            if outputs:
+                previous.append({'role':'user','content':self.attachments.content(user_id,
+                    '以下是上一条助手实际交付的图片，作为后续修改的参考；不需要重复生成。',outputs,provider)})
+            messages[:0] = previous
         payload = {'model':model, 'messages':messages, 'stream':True}
         if provider == 'openai':
             payload.update(max_completion_tokens=self.settings.server_ai_max_output_tokens, reasoning_effort=effort, store=False)
@@ -288,12 +303,14 @@ class InstantChat:
             payload['max_tokens'] = self.settings.server_ai_max_output_tokens
         return payload
 
-    def device_claim(self, repo, device_id, *, capacity=True):
+    def device_claim(self, repo, device_id, *, capacity=True, image_tools=False):
         db = repo.connection
         with db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('INSERT OR REPLACE INTO hub_instant_device_presence VALUES (?,?)', (device_id,time.time()))
-            if not capacity:
+            if image_tools:
+                db.execute('INSERT OR REPLACE INTO hub_instant_image_workers VALUES (?,?)',(device_id,time.time()))
+            if not capacity or not image_tools:
                 return None
             row = db.execute("""SELECT t.* FROM hub_instant_device_jobs j JOIN hub_instant_turns t ON t.id=j.turn_id
                 WHERE j.device_id=? AND j.claim IS NULL AND t.state='running' AND t.touched>?
@@ -316,15 +333,27 @@ class InstantChat:
             claim = secrets.token_urlsafe(24)
             db.execute('UPDATE hub_instant_device_jobs SET claim=? WHERE turn_id=?', (claim,row['id']))
             db.execute('UPDATE hub_instant_turns SET touched=? WHERE id=?', (time.time(),row['id']))
-            return dict(turn_id=row['id'],claim=claim,payload=payload,key=key,
-                        timeout=self.settings.server_ai_request_timeout_seconds)
+            from .instant_openai import PROTOCOL, IMAGE_TIMEOUT
+            return dict(turn_id=row['id'],claim=claim,payload=payload,key=key,protocol=PROTOCOL,
+                        timeout=max(IMAGE_TIMEOUT,self.settings.server_ai_request_timeout_seconds))
+
+    def output_owner(self, repo, device_id, turn_id, claim):
+        if not isinstance(claim,str) or not 16<=len(claim)<=80:
+            raise ChatError(422,'图片回执格式无效。')
+        row=repo.connection.execute('''SELECT t.user_id FROM hub_instant_device_jobs j
+            JOIN hub_instant_turns t ON t.id=j.turn_id WHERE j.turn_id=? AND j.device_id=? AND j.claim=?''',
+            (turn_id,device_id,claim)).fetchone()
+        if not row: raise ChatError(404,'此设备没有这条图片回执。')
+        return row['user_id']
 
     def device_update(self, repo, device_id, turn_id, data):
         seq, state = data.get('seq'), data.get('state')
         answer, message, claim = data.get('answer'), data.get('error',''), data.get('claim')
+        from .instant_openai import STAGES
+        stage=data.get('stage','replying')
         if (type(seq) is not int or not 0 < seq <= 1000000 or state not in ('running','done','error','interrupted')
                 or not isinstance(answer,str) or len(answer)>MAX_ANSWER or not isinstance(message,str) or len(message)>256
-                or not isinstance(claim,str) or not 16<=len(claim)<=80):
+                or not isinstance(claim,str) or not 16<=len(claim)<=80 or not isinstance(stage,str) or stage not in STAGES):
             raise ChatError(422,'回复回执格式无效。')
         db=repo.connection
         with db:
@@ -334,10 +363,12 @@ class InstantChat:
             if not row:
                 raise ChatError(404,'此设备没有这条回执。')
             if row['seq']>=seq or row['state']!='running':
-                return
+                return False
             db.execute('UPDATE hub_instant_device_jobs SET seq=? WHERE turn_id=?',(seq,turn_id))
             db.execute('UPDATE hub_instant_turns SET state=?,answer=?,error=?,touched=? WHERE id=?',
                        (state,answer,message,time.time(),turn_id))
+            db.execute('INSERT OR REPLACE INTO hub_instant_progress VALUES (?,?)',(turn_id,stage))
+            return True
 
     async def stop(self):
         jobs = list(self.jobs)
@@ -348,11 +379,25 @@ class InstantChat:
     async def _generate(self, turn_id, endpoint, key, payload):
         db = connect_database(self.settings.database_path)
         try:
+            if MODELS.get(payload['model'],('',))[0]=='openai':
+                from .instant_openai import response_updates, IMAGE_TIMEOUT
+                user_id=db.execute('SELECT user_id FROM hub_instant_turns WHERE id=?',(turn_id,)).fetchone()['user_id']
+                async for update in response_updates(key,payload,max(IMAGE_TIMEOUT,self.settings.server_ai_request_timeout_seconds),transport=self.transport):
+                    for item in update['images']:
+                        await anyio.to_thread.run_sync(self.attachments.save_output,db,user_id,turn_id,item['id'],item['content'])
+                    with db:
+                        db.execute("""UPDATE hub_instant_turns SET answer=?,state=?,error=?,touched=?
+                            WHERE id=? AND state='running'""",(update['answer'],update['state'],update['error'],time.time(),turn_id))
+                        db.execute('INSERT OR REPLACE INTO hub_instant_progress VALUES (?,?)',(turn_id,update['stage']))
+                return
             async for answer, state, message in completion_updates(endpoint, key, payload,
                     self.settings.server_ai_request_timeout_seconds, transport=self.transport):
                 with db:
                     db.execute("""UPDATE hub_instant_turns SET answer=?,state=?,error=?,touched=?
                         WHERE id=? AND state='running'""", (answer, state, message, time.time(), turn_id))
+        except (ChatError,OSError):
+            with db:
+                db.execute("UPDATE hub_instant_turns SET state='error',error='回复结果未能完整保存，已保留收到的内容。' WHERE id=? AND state='running'",(turn_id,))
         finally:
             try:
                 with db:

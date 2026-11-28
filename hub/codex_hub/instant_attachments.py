@@ -37,6 +37,12 @@ def initialize_attachments(db):
             PRIMARY KEY(turn_id,position), UNIQUE(turn_id,attachment_id),
             FOREIGN KEY(user_id,attachment_id) REFERENCES hub_instant_attachments(user_id,id)
         );
+        CREATE TABLE IF NOT EXISTS hub_instant_outputs (
+            turn_id INTEGER NOT NULL REFERENCES hub_instant_turns(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL, attachment_id TEXT NOT NULL, position INTEGER NOT NULL,
+            PRIMARY KEY(turn_id,position), UNIQUE(turn_id,attachment_id),
+            FOREIGN KEY(user_id,attachment_id) REFERENCES hub_instant_attachments(user_id,id)
+        );
     ''')
 
 
@@ -72,6 +78,11 @@ def prepare(name, raw):
                     source.draft('RGB', (2560, 2560))
                 source.thumbnail((2560, 2560), Image.Resampling.LANCZOS)
                 with ImageOps.exif_transpose(source) as oriented:
+                    if 'A' in oriented.getbands() or 'transparency' in oriented.info:
+                        result=io.BytesIO()
+                        with oriented.convert('RGBA') as transparent:
+                            transparent.save(result,format='PNG')
+                        return 'image','image/png',result.getvalue()
                     with oriented.convert('RGBA') as rgba, Image.new('RGB', rgba.size, 'white') as picture:
                         picture.paste(rgba, mask=rgba.getchannel('A'))
                         result = io.BytesIO()
@@ -169,6 +180,31 @@ class AttachmentStore:
             JOIN hub_instant_attachments a ON a.id=t.attachment_id AND a.user_id=t.user_id
             WHERE t.turn_id=? AND t.user_id=? ORDER BY t.position''', (turn_id, user_id)).fetchall()
 
+    def outputs(self, db, user_id, turn_id):
+        return db.execute('''SELECT a.* FROM hub_instant_outputs t
+            JOIN hub_instant_attachments a ON a.id=t.attachment_id AND a.user_id=t.user_id
+            WHERE t.turn_id=? AND t.user_id=? ORDER BY t.position''',(turn_id,user_id)).fetchall()
+
+    def save_output(self, db, user_id, turn_id, key, raw):
+        identifier(key)
+        if not db.execute('SELECT 1 FROM hub_instant_turns WHERE id=? AND user_id=?',(turn_id,user_id)).fetchone():
+            raise ChatError(404,'没有找到对应的聊天消息。')
+        # Output requests are immutable and owner scoped, including retries after a lost upload receipt.
+        key=hashlib.sha256(f'{turn_id}:{key}'.encode()).hexdigest()
+        rows=self.outputs(db,user_id,turn_id)
+        if len(rows)>=4 and not any(row['id']==key for row in rows):
+            raise ChatError(422,'每条消息最多保存四张生成图片。')
+        if not raw.startswith(b'\x89PNG\r\n\x1a\n'):
+            raise ChatError(422,'图片工具未返回有效 PNG 文件。')
+        result=self.save(db,user_id,key,f'Hub-image-{turn_id}-{key[:8]}.png',raw)
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            rows=self.outputs(db,user_id,turn_id)
+            if not any(row['id']==key for row in rows):
+                if len(rows)>=4: raise ChatError(422,'每条消息最多保存四张生成图片。')
+                db.execute('INSERT INTO hub_instant_outputs VALUES (?,?,?,?)',(turn_id,user_id,key,len(rows)))
+        return result
+
     def validate(self, db, user_id, ids, provider):
         rows = [self.get(db, user_id, key) for key in ids]
         if provider != 'openai' and any(row['kind'] != 'text' for row in rows):
@@ -195,7 +231,7 @@ class AttachmentStore:
                 parts.append({'type': 'text', 'text': f"附件 {row['name']}：\n" + data.decode('utf-8')})
             elif row['kind'] == 'image':
                 parts.append({'type': 'image_url', 'image_url': {
-                    'url': 'data:image/jpeg;base64,' + base64.b64encode(data).decode(), 'detail': 'auto'}})
+                    'url': 'data:'+row['mime']+';base64,' + base64.b64encode(data).decode(), 'detail': 'auto'}})
             else:
                 parts.append({'type': 'file', 'file': {'filename': row['name'],
                     'file_data': 'data:application/pdf;base64,' + base64.b64encode(data).decode()}})

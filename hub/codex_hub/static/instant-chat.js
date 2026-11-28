@@ -290,7 +290,7 @@
     if (!element) {
       element = document.createElement('article');
       element.className = 'ic-turn';
-      for (const [tag, name] of [['p','ic-question'],['div','ic-turn-files'],['span','ic-by'],['div','ic-answer'],['small','ic-message-note']]) {
+      for (const [tag, name] of [['p','ic-question'],['div','ic-turn-files'],['span','ic-by'],['div','ic-answer'],['div','ic-output-files'],['small','ic-message-note']]) {
         const child = document.createElement(tag);
         child.className = name;
         element.append(child);
@@ -298,7 +298,7 @@
       byId('turns').append(element);
       current.set(turn.request_key, element);
     }
-    const [question, files, author, answer, state] = element.children;
+    const [question, files, author, answer, outputs, state] = element.children;
     question.textContent = turn.question;
     question.hidden = !turn.question;
     const signature = JSON.stringify(turn.attachments || []);
@@ -323,7 +323,35 @@
     } else if (!answer.dataset.formatted && answer.textContent !== turn.answer) {
       answer.textContent = turn.answer || '';
     }
-    note(state, turn.error || (turn.state === 'running' ? '正在回复…' : ''));
+    const outputSignature = JSON.stringify(turn.outputs || []);
+    if (outputs.dataset.signature !== outputSignature) {
+      outputs.dataset.signature = outputSignature;
+      const previousTop = feed.scrollTop;
+      outputs.replaceChildren(...(turn.outputs || []).map(item => {
+        const card = document.createElement('div'); card.className = 'ic-output-card';
+        const preview = document.createElement('a'); preview.href = attachmentUrl(item); preview.target = '_blank'; preview.rel = 'noopener';
+        const image = document.createElement('img'); image.src = attachmentUrl(item); image.alt = '生成图片';
+        image.onload = () => { if (atBottom && feed.scrollTop >= previousTop - 4) feed.scrollTop = feed.scrollHeight; };
+        preview.append(image); card.append(preview);
+        const actions = document.createElement('div'); actions.className = 'ic-output-actions';
+        const download = document.createElement('a'); download.href = attachmentUrl(item,true); download.download = item.name;
+        download.textContent = '下载原图';
+        const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'ic-quiet'; edit.textContent = '继续修改';
+        edit.onclick = () => {
+          if (pending || sending) { note(byId('status'), '请等本次回复完成，再继续修改。'); return; }
+          if (!attachments.some(file => file.id === item.id)) {
+            if (attachments.length >= 4) { note(byId('status'), '附件已满，请先移除一个附件。'); return; }
+            attachments.push({...item,state:'ready'}); changedAttachments();
+          }
+          note(byId('status'), '图片已作为修改参考，直接写下要调整的地方即可。'); input.focus();
+        };
+        actions.append(download,edit); card.append(actions); return card;
+      }));
+      outputs.hidden = !(turn.outputs || []).length;
+    }
+    const stages = {thinking:'正在思考…', generating:'正在生成或修改图片…', saving:'图片已生成，正在保存…', replying:'正在回复…'};
+    note(state, turn.error || (turn.state === 'running' ? stages[turn.stage] || '正在回复…' : ''));
+    state.classList.toggle('ic-image-working', turn.state === 'running' && ['generating','saving'].includes(turn.stage));
     byId('empty').hidden = true;
     if (atBottom || follow) feed.scrollTop = feed.scrollHeight;
   }
@@ -345,7 +373,7 @@
     draw(turn);
     remember();
     controls();
-    pollDelay = 430;
+    pollDelay = ['generating','saving'].includes(turn.stage) ? 1200 : 430;
     schedule();
   }
   function schedule() {

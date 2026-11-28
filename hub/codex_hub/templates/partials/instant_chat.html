@@ -15,7 +15,7 @@
     <button id="ic-recover" type="button" class="ic-quiet" hidden>重新连接</button>
     <div id="ic-attachments" class="ic-attachments" aria-label="待发送附件" hidden></div>
     <label class="ic-sr" for="ic-text">消息</label>
-    <textarea id="ic-text" rows="2" maxlength="8000" placeholder="发消息，或粘贴图片…"{% if not standalone_chat %} autofocus{% endif %}></textarea>
+    <textarea id="ic-text" rows="2" maxlength="8000" placeholder="发消息、描述想画的图，或粘贴图片…"{% if not standalone_chat %} autofocus{% endif %}></textarea>
     <div class="ic-tools">
       <input id="ic-files" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff,.pdf,.txt,.md,.csv,.json,.log,.py,.js,.ts,.yaml,.yml,.xml,.html,.css,.sql" hidden>
       <button type="button" id="ic-attach" class="ic-quiet ic-attach" aria-label="添加图片或文件" title="添加图片、PDF 或文本文件（最多 4 个，单个 20 MB）">
@@ -30,6 +30,7 @@
       <strong id="ic-effort-label">思考强度</strong>
       <div id="ic-effort" class="ic-strengths" role="group" aria-labelledby="ic-effort-label"></div>
       <p>下一条消息会连同最近的对话发给所选模型。</p>
+      <p>GPT 支持直接生图和改图，结果会出现在对话里。</p>
       <button type="button" id="ic-picked" class="ic-quiet">完成</button>
     </div>
   </form>

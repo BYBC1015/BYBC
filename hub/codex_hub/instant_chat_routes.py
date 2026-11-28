@@ -62,7 +62,7 @@ def register_instant_chat_routes(app):
         path = chat.attachments.path(user['id'],key,original=original)
         if not path.is_file():
             raise ChatError(404, '附件文件暂时无法读取，请重新添加。')
-        return FileResponse(path, media_type='application/octet-stream' if original else 'image/jpeg',
+        return FileResponse(path, media_type='application/octet-stream' if original else item['mime'],
                             filename=item['name'] if original else None,
                             headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
@@ -108,19 +108,35 @@ def register_instant_chat_routes(app):
         data = await object_body(request)
         repo, device_id = get_repo(request), trusted_device(request)
         capacity = data.get('capacity',True) is True
+        image_tools = data.get('image_tools') is True
         chat.wake.clear()
-        job = chat.device_claim(repo,device_id,capacity=capacity)
+        job = chat.device_claim(repo,device_id,capacity=capacity,image_tools=image_tools)
         if not job and data.get('wait') is True:
             try:
                 await asyncio.wait_for(chat.wake.wait(),timeout=8)
             except asyncio.TimeoutError:
                 pass
-            job = chat.device_claim(repo,trusted_device(request),capacity=capacity)
+            job = chat.device_claim(repo,trusted_device(request),capacity=capacity,image_tools=image_tools)
         return private({'job':job})
 
     @app.post('/api/instant-chat/device/{turn_id}/update')
     async def update(request: Request, turn_id: int):
         trusted_device(request)
         data = await object_body(request, max_bytes=270 * 1024)
-        chat.device_update(get_repo(request),trusted_device(request),turn_id,data)
-        return private({'received':True})
+        accepted=chat.device_update(get_repo(request),trusted_device(request),turn_id,data)
+        return private({'received':True,'accepted':accepted})
+
+    @app.post('/api/instant-chat/device/{turn_id}/images/{key}')
+    async def image_output(request: Request, turn_id: int, key: str):
+        device_id=trusted_device(request)
+        repo=get_repo(request)
+        user_id=chat.output_owner(repo,device_id,turn_id,request.headers.get('x-chat-claim',''))
+        identifier(key)
+        async with upload_slot:
+            raw=bytearray()
+            async for chunk in request.stream():
+                if len(raw)+len(chunk)>MAX_FILE_BYTES:
+                    raise ChatError(413,'生成图片超过 20 MB，未能接收。')
+                raw.extend(chunk)
+            item=await anyio.to_thread.run_sync(chat.attachments.save_output,repo.connection,user_id,turn_id,key,bytes(raw))
+        return private({'output':item})

@@ -49,7 +49,7 @@ def test_picker_preview_reload_image_only_and_download(chat_server,width,tmp_pat
             pw.expect(page.locator('#ic-attachments')).to_be_hidden()
             pw.expect(page.locator('.ic-turn-files img')).to_be_visible()
             assert len(calls)==1
-            with decoded_image(calls[0]['messages'][0]['content']) as image: assert image.size==(80,40)
+            with decoded_image(calls[0]['input'][0]['content']) as image: assert image.size==(80,40)
             with page.expect_download() as downloaded:
                 page.get_by_role('link',name='参考图.png · 下载').click()
             target=tmp_path/'download.png'; downloaded.value.save_as(target)
@@ -100,7 +100,7 @@ def test_paste_drop_remove_and_lost_receipts(chat_server):
             pw.expect(page.locator('.ic-answer')).to_have_text('已记住')
             pw.expect(page.locator('#ic-attachments')).to_be_hidden()
             assert len(calls)==1
-            assert len([p for p in calls[0]['messages'][0]['content'] if p['type']=='image_url'])==1
+            assert len([p for p in calls[0]['input'][0]['content'] if p['type']=='input_image'])==1
         finally: browser.close()
 
 

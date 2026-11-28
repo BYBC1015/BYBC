@@ -26,8 +26,9 @@ def upload(client, headers, raw=None, name='参考图.png', key='fixture-image-u
 
 
 def decoded_image(message_content):
-    part = next(p for p in message_content if p['type'] == 'image_url')
-    return Image.open(io.BytesIO(base64.b64decode(part['image_url']['url'].split(',', 1)[1])))
+    part = next(p for p in message_content if p['type'] in ('image_url','input_image'))
+    url=part['image_url']['url'] if isinstance(part['image_url'],dict) else part['image_url']
+    return Image.open(io.BytesIO(base64.b64decode(url.split(',', 1)[1])))
 
 
 def test_image_only_upload_receipt_context_and_private_download(app, repo):
@@ -65,7 +66,7 @@ def test_image_only_upload_receipt_context_and_private_download(app, repo):
         wait_turn(client,'fixture-image-followup')
         assert len(calls) == 2
         for call in calls:
-            with decoded_image(call['messages'][0]['content']) as image:
+            with decoded_image(call['input'][0]['content']) as image:
                 assert image.size == (80,40)
                 assert image.getpixel((20,20))[0] > 240
         assert client.get(BASE).json()['turns'][0]['attachments'] == [item]
@@ -105,7 +106,7 @@ def test_invalid_files_fail_before_a_paid_turn(app, repo, raw, name, status):
 def test_provider_capability_and_real_pdf_text_payloads(app):
     calls=[]
     def reply(request):
-        calls.append(json.loads(request.content)); return streamed('ok')
+        calls.append(json.loads(request.content)); return streamed('ok',request.url.path.endswith('/responses'))
     app.state.instant_chat.transport=httpx.MockTransport(reply)
     with TestClient(app) as client:
         headers=login(client)
@@ -125,9 +126,9 @@ def test_provider_capability_and_real_pdf_text_payloads(app):
         request={**message('阅读附件','fixture-pdf-question'),'attachments':[pdf['id']]}
         assert client.post(BASE+'/turns',headers=headers,json=request).status_code==202
         wait_turn(client,request['request_key'])
-        part=calls[1]['messages'][-1]['content'][1]
-        assert part['type']=='file' and part['file']['filename']=='brief.pdf'
-        assert base64.b64decode(part['file']['file_data'].split(',')[1]).startswith(b'%PDF-')
+        part=calls[1]['input'][-1]['content'][1]
+        assert part['type']=='input_file' and part['filename']=='brief.pdf'
+        assert base64.b64decode(part['file_data'].split(',')[1]).startswith(b'%PDF-')
 
 
 def test_attachment_validation_rolls_back_running_turn(app, repo):
@@ -154,16 +155,16 @@ def test_bound_worker_delivers_image_bytes_to_openai_once(app, repo):
     with TestClient(app) as client:
         headers=login(client)
         item=upload(client,headers).json()['attachment']
-        client.post(BASE+'/device/claim',headers=device_headers,json={})
+        client.post(BASE+'/device/claim',headers=device_headers,json={'image_tools':True})
         request={**message('看图'),'attachments':[item['id']]}
         assert client.post(BASE+'/turns',headers=headers,json=request).status_code==202
-        job=client.post(BASE+'/device/claim',headers=device_headers,json={}).json()['job']
+        job=client.post(BASE+'/device/claim',headers=device_headers,json={'image_tools':True}).json()['job']
         def feedback(request):
             response=client.post(request.url.path,headers=device_headers,json=json.loads(request.content))
             return httpx.Response(response.status_code,content=response.content)
         def provider(request):
             calls.append(json.loads(request.content))
-            with decoded_image(calls[-1]['messages'][-1]['content']) as image:
+            with decoded_image(calls[-1]['input'][-1]['content']) as image:
                 assert image.size==(80,40)
             return streamed('红色')
         async def run():

@@ -19,7 +19,7 @@ def chat_server(monkeypatch, request):
     original = InstantChat.__init__
     def respond(upstream):
         calls.append(json.loads(upstream.content))
-        return streamed('已记住' if len(calls)==1 else '四月')
+        return streamed('已记住' if len(calls)==1 else '四月',upstream.url.path.endswith('/responses'))
     def setup(self, settings):
         original(self, settings, transport=httpx.MockTransport(respond))
     monkeypatch.setattr(InstantChat, '__init__', setup)

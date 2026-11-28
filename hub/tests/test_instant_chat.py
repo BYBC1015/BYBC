@@ -17,7 +17,12 @@ def message(text='请记住四月', key='test-request-one', choice='gpt-6-astra'
     return dict(room=ROOM, request_key=key, choice=choice, effort='max', text=text)
 
 
-def streamed(answer):
+def streamed(answer, responses=True):
+    if responses:
+        packets=[{'type':'response.output_text.delta','delta':answer},
+                 {'type':'response.completed','response':{'status':'completed','output':[
+                     {'type':'message','content':[{'type':'output_text','text':answer}]}]}}]
+        return httpx.Response(200,text=''.join('data: '+json.dumps(p)+'\n\n' for p in packets))
     packets = [{'choices':[{'delta':{'reasoning_content':'hidden'}}]},
                {'choices':[{'delta':{'content':answer}, 'finish_reason':'stop'}]}]
     return httpx.Response(200, text=''.join('data: ' + json.dumps(p) + '\n\n' for p in packets) + 'data: [DONE]\n\n')
@@ -36,7 +41,7 @@ def test_preset_switch_context_and_duplicate_receipt(app, repo):
     calls = []
     def respond(request):
         calls.append((request.url.host, json.loads(request.content)))
-        return streamed('四月')
+        return streamed('四月',request.url.path.endswith('/responses'))
     app.state.instant_chat.transport = httpx.MockTransport(respond)
     with TestClient(app) as client:
         headers = login(client)
@@ -57,7 +62,7 @@ def test_preset_switch_context_and_duplicate_receipt(app, repo):
         assert state['default_choice']=='gpt-6-astra' and state['default_effort']=='max'
         assert [t['choice'] for t in state['turns']]==['gpt-6-astra','deepseek']
         assert [host for host,_ in calls]==['api.openai.com','api.deepseek.com']
-        assert calls[0][1]['reasoning_effort']=='max'
+        assert calls[0][1]['reasoning']['effort']=='max'
         assert calls[1][1]['messages']==[{'role':'user','content':first['text']},
             {'role':'assistant','content':'四月'},{'role':'user','content':second['text']}]
         assert not repo.connection.execute('SELECT 1 FROM tasks').fetchone()
@@ -91,7 +96,7 @@ def test_auth_keys_isolation_and_shared_quota(app, repo):
 
 def test_failure_and_interrupted_stream_do_not_replay(app):
     responses = [httpx.Response(429, text='sensitive upstream error'),
-                 httpx.Response(200,text='data: {"choices":[{"delta":{"content":"部分回复"}}]}\n\n')]
+                 httpx.Response(200,text='data: {"type":"response.output_text.delta","delta":"部分回复"}\n\n')]
     app.state.settings.instant_openai_api_key = 'fixture-key'
     app.state.instant_chat.transport = httpx.MockTransport(lambda _: responses.pop(0))
     with TestClient(app) as client:
@@ -142,11 +147,11 @@ def test_bound_connection_offline_device_fence_and_stream_receipts(app,repo):
         client.put(BASE+'/preferences',headers=headers,json=dict(choice='gpt-6-astra',effort='max',api_key='fixture-secret'))
         assert client.post(BASE+'/turns',headers=headers,json=message()).status_code==424
         assert client.post(BASE+'/device/claim',headers=other,json={}).status_code==403
-        assert client.post(BASE+'/device/claim',headers=allowed,json={}).json()=={'job':None}
+        assert client.post(BASE+'/device/claim',headers=allowed,json={'image_tools':True}).json()=={'job':None}
         assert client.get(BASE+'/preferences').json()['choices'][0]['device_online'] is True
         accepted=client.post(BASE+'/turns',headers=headers,json=message())
         assert accepted.status_code==202 and 'fixture-secret' not in accepted.text
-        returned=client.post(BASE+'/device/claim',headers=allowed,json={})
+        returned=client.post(BASE+'/device/claim',headers=allowed,json={'image_tools':True})
         assert 'no-store' in returned.headers['cache-control']
         job=returned.json()['job']
         assert client.post(BASE+'/device/claim',headers=allowed,json={}).json()=={'job':None}
