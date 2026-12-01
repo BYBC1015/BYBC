@@ -1,7 +1,7 @@
 /* Store only the public offline screen. Authenticated pages and API traffic stay on the network. */
 const root = new URL(self.registration.scope);
 const prefix = 'bybc-hub-phone:' + root.pathname + ':';
-const cacheName = prefix + '2.16.0';
+const cacheName = prefix + '2.17.1';
 const offlineURL = new URL('static/phone-offline.html', root).href;
 let recoveryWindow = 0;
 self.addEventListener('message', event => {

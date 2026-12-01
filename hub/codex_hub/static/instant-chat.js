@@ -14,14 +14,19 @@
   try {
     memory = JSON.parse(sessionStorage.getItem(storageKey) || (standalone && localStorage.getItem(storageKey)) || '{}') || {};
   } catch {}
+  if (typeof memory !== 'object' || Array.isArray(memory)) memory = {};
+  const validRoom = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{12,80}$/.test(value);
+  if (!memory.rooms || typeof memory.rooms !== 'object' || Array.isArray(memory.rooms)) memory.rooms = {};
   let lastSaved = JSON.stringify(memory);
   let editedSinceOpen = Boolean(input.value && input.value !== memory.draft);
-  let room = memory.room || '', pending = memory.pending || null, sending = false;
+  let room = validRoom(memory.room) ? memory.room : '', pending = memory.pending || null, sending = false;
   let attachments = Array.isArray(memory.attachments) ? memory.attachments.slice(0,4).filter(item =>
     item && /^[a-zA-Z0-9_-]{12,80}$/.test(item.id)).map(item => ({...item, state:'checking'})) : [];
   let options, choice, effort, loaded = false, revision = 0, pollTimer, pollDelay = 430;
   let loading = false, recoveryTimer, recoveryDelay = 2000, needsLogin = false;
   let current = new Map();
+  const history = byId('history'), roomFiles = new Map();
+  let knownRooms = new Map(), historySerial = 0, historyCursor = null, historyLoading = false;
   if (input.value) remember();
   else input.value = memory.draft || '';
 
@@ -30,9 +35,18 @@
     memory.pending = pending;
     memory.draft = input.value;
     memory.attachments = attachments.map(({id,name,size,kind,state}) => ({id,name,size,kind,state}));
+    if (validRoom(room)) {
+      memory.rooms[room] = {draft:memory.draft,attachments:memory.attachments,pending,retry:memory.retry,
+        selection:memory.selection,title:memory.title || '',updated:Date.now(),count:current.size};
+      // Keep unsent work, and bound the cache of completed conversations. The full history stays on the server.
+      Object.entries(memory.rooms).sort((a,b)=>(b[1]?.updated || 0)-(a[1]?.updated || 0)).forEach(([key,value],index) => {
+        if (key !== room && index >= 100 && !value?.draft && !value?.attachments?.length && !value?.pending && !value?.retry) delete memory.rooms[key];
+      });
+    }
     const saved = JSON.stringify(memory);
     try {
       sessionStorage.setItem(storageKey, saved);
+      if (standalone) sessionStorage.setItem(phoneScope + '.viewer', chat.dataset.user);
       if (standalone && saved !== lastSaved) localStorage.setItem(storageKey, saved);
       lastSaved = saved;
     } catch {}
@@ -46,13 +60,15 @@
       if (!raw) return;
       const scratch = JSON.parse(raw);
       if ((scratch.user && scratch.user !== chat.dataset.user) || typeof scratch.text !== 'string') return;
+      if (scratch.room && scratch.room !== room) return;
       const apply = () => {
         input.value = scratch.text.slice(0, input.maxLength);
         sessionStorage.removeItem(key);
         if (localStorage.getItem(durable) === raw) localStorage.removeItem(durable);
         remember(); controls();
       };
-      if (scratch.user === chat.dataset.user && !editedSinceOpen && (input.value === scratch.base || input.value === scratch.text)) apply();
+      const sameRoom = scratch.room === room || (!scratch.room && Object.keys(memory.rooms).length <= 1);
+      if (sameRoom && scratch.user === chat.dataset.user && !editedSinceOpen && (input.value === scratch.base || input.value === scratch.text)) apply();
       else if (!byId('offline-draft') && scratch.text) {
         const take = document.createElement('button');
         take.id = 'ic-offline-draft'; take.type = 'button'; take.className = 'ic-quiet';
@@ -125,7 +141,97 @@
     byId('send').disabled = !loaded || !item || sending || !!pending || (!input.value.trim() && !attachments.length)
       || attachments.some(file => file.state !== 'ready');
     byId('attach').disabled = byId('files').disabled = sending || !!pending || attachments.length >= 4;
+    const switching = sending || attachments.some(file => ['uploading','checking'].includes(file.state));
+    byId('new').disabled = byId('history-open').disabled = switching || !validRoom(room);
   }
+  function switchRoom(next, fresh = false) {
+    if (!validRoom(room) || !validRoom(next) || sending || attachments.some(file => ['uploading','checking'].includes(file.state))) return;
+    if (next === room) { history.close(); input.focus(); return; }
+    remember();
+    if (validRoom(room)) {
+      // Bind drafts written by older offline shells before leaving their conversation.
+      if (standalone) for (const [storage,key] of [[sessionStorage,phoneScope+'.scratch'],[localStorage,phoneScope+'.scratch.'+chat.dataset.user]]) {
+        try {
+          const scratch = JSON.parse(storage.getItem(key) || 'null');
+          if (scratch && !scratch.room && scratch.user === chat.dataset.user) storage.setItem(key,JSON.stringify({...scratch,room}));
+        } catch {}
+      }
+      for (const item of attachments) if (item.state === 'ready') {
+        if (item.preview) URL.revokeObjectURL(item.preview);
+        delete item.preview; delete item.file;
+      }
+      roomFiles.set(room, attachments);
+    }
+    const saved = memory.rooms[next] || {};
+    ++revision; loading = false; loaded = false;
+    clearTimeout(pollTimer); clearTimeout(recoveryTimer);
+    room = next; pending = saved.pending || null; memory.retry = saved.retry;
+    if (!fresh) memory.selection = saved.selection;
+    memory.title = saved.title || '';
+    input.value = saved.draft || ''; editedSinceOpen = true;
+    attachments = roomFiles.get(next) || (Array.isArray(saved.attachments) ? saved.attachments : [])
+      .filter(item => item && validRoom(item.id)).slice(0,4).map(item => ({...item,state:'checking'}));
+    current = new Map(); byId('turns').replaceChildren(); byId('empty').hidden = false;
+    byId('offline-draft')?.remove(); feed.scrollTop = 0;
+    closePicker(); history.close();
+    note(byId('status'), '');
+    if (options) applyOptions(options);
+    renderAttachments(); remember(); controls();
+    input.focus({preventScroll:true}); loadChat();
+  }
+  byId('new').addEventListener('click', () => {
+    if (loaded && !current.size && !input.value && !attachments.length && !pending) { input.focus(); return; }
+    switchRoom(id(), true);
+  });
+  function renderRooms() {
+    const entries = new Map(knownRooms);
+    for (const [key, saved] of Object.entries(memory.rooms)) {
+      if (!validRoom(key) || !saved || typeof saved !== 'object') continue;
+      if (!entries.has(key) && (saved.count || saved.draft || saved.attachments?.length || saved.pending)) {
+        entries.set(key, {room:key,title:saved.title || saved.draft?.trim().slice(0,60) || '新对话',updated_at:new Date(Number.isFinite(saved.updated) ? saved.updated : 0).toISOString()});
+      }
+    }
+    byId('rooms').replaceChildren(...Array.from(entries.values()).sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at)).map(item => {
+      const saved = memory.rooms[item.room];
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'ic-room';
+      button.dataset.room = item.room; button.setAttribute('aria-current',String(item.room === room));
+      const title = document.createElement('strong'); title.textContent = item.title;
+      const detail = document.createElement('small');
+      const draft = saved?.draft || saved?.attachments?.length;
+      const date = new Date(item.updated_at);
+      detail.textContent = [item.room === room ? '当前对话' : '',draft ? '有草稿' : '',
+        (typeof item.running === 'boolean' ? item.running : saved?.pending) ? '回复中' : '',Number.isNaN(date.valueOf()) ? '' : date.toLocaleDateString()].filter(Boolean).join(' · ');
+      button.append(title,detail); button.onclick = () => switchRoom(item.room); return button;
+    }));
+    return entries.size;
+  }
+  async function loadRooms(more = false) {
+    const serial = ++historySerial;
+    historyLoading = true; byId('history-more').disabled = true;
+    if (!more) { knownRooms = new Map(); historyCursor = null; }
+    renderRooms(); note(byId('history-status'), '正在读取对话…');
+    try {
+      const data = await api('/rooms' + (more && historyCursor ? '?before=' + historyCursor : ''));
+      if (serial !== historySerial || !history.open) return;
+      for (const item of data.rooms) if (validRoom(item.room)) knownRooms.set(item.room,item);
+      historyCursor = data.next_before;
+      byId('history-more').hidden = !historyCursor;
+      note(byId('history-status'), renderRooms() ? '' : '还没有历史对话。');
+    } catch (error) {
+      if (serial !== historySerial || !history.open) return;
+      note(byId('history-status'),error.message + ' 已保留本机草稿。');
+      byId('history-more').hidden = false; byId('history-more').textContent = '重新读取';
+    } finally {
+      if (serial === historySerial) { historyLoading = false; byId('history-more').disabled = false; }
+    }
+  }
+  byId('history-open').addEventListener('click', () => {
+    remember(); closePicker(); history.showModal(); fitViewport();
+    byId('history-more').textContent = '加载更多'; byId('history-more').hidden = true; loadRooms();
+  });
+  byId('history-close').addEventListener('click', () => history.close());
+  history.addEventListener('close', () => { ++historySerial; historyLoading = false; });
+  byId('history-more').addEventListener('click', () => { if (!historyLoading) loadRooms(!!historyCursor); });
   const attachmentUrl = (item, download = false) => chat.dataset.api + '/attachments/' + encodeURIComponent(item.id)
     + '/content' + (download ? '?download=true' : '');
   function renderAttachments() {
@@ -234,9 +340,9 @@
   }
   function fitViewport() {
     const viewport = window.visualViewport;
-    if (!viewport || Math.abs(viewport.scale - 1) > .02 || (!isOpen() && !settings.open)) return;
+    if (!viewport || Math.abs(viewport.scale - 1) > .02 || (!isOpen() && !settings.open && !history.open)) return;
     const height = Math.min(viewport.height, document.documentElement.clientHeight || innerHeight);
-    for (const dialog of [chat,settings]) {
+    for (const dialog of [chat,settings,history]) {
       dialog.style.setProperty('--ic-height', Math.round(height) + 'px');
       dialog.style.setProperty('--ic-top', Math.round(viewport.offsetTop) + 'px');
     }
@@ -285,6 +391,7 @@
   });
 
   function draw(turn, follow = false) {
+    if (!memory.title) memory.title = turn.question.trim().replace(/\s+/g,' ').slice(0,60) || '图片与文件';
     const atBottom = feed.scrollHeight - feed.clientHeight - feed.scrollTop < 68;
     let element = current.get(turn.request_key);
     if (!element) {
@@ -382,12 +489,13 @@
   }
   async function poll() {
     const target = pending;
+    const serial = revision;
     if (!target || !isOpen() || document.hidden) return;
     try {
       const data = await api('/turns/' + encodeURIComponent(target.request_key));
-      if (pending?.request_key === target.request_key) accept(data.turn);
+      if (serial === revision && pending?.request_key === target.request_key) accept(data.turn);
     } catch (error) {
-      if (pending?.request_key !== target.request_key) return;
+      if (serial !== revision || pending?.request_key !== target.request_key) return;
       if (error.status === 404) {
         // A lost POST response may race this GET. The next explicit send reuses its original request key.
         if (typeof target.text === 'string') { memory.retry = target; if (!input.value) input.value = target.text; }
@@ -412,6 +520,7 @@
       const data = await api(room ? '?room=' + encodeURIComponent(room) : '');
       if (serial !== revision) return;
       room = data.room || room || id();
+      memory.title = data.title || memory.title || '';
       applyOptions(data);
       const active = data.turns.find(turn => turn.state === 'running');
       const receipt = pending && data.turns.find(turn => turn.request_key === pending.request_key);
@@ -437,7 +546,7 @@
         recoveryTimer = setTimeout(loadChat, recoveryDelay);
         recoveryDelay = Math.min(recoveryDelay * 2, 30000);
       }
-    } finally { loading = false; }
+    } finally { if (serial === revision) loading = false; }
   }
   document.querySelectorAll('[data-ic-open]').forEach(button => button.addEventListener('click', event => {
     event.preventDefault();

@@ -80,6 +80,11 @@ def register_instant_chat_routes(app):
         user = require_user(request)
         return private({**chat.options(user,get_repo(request)), 'viewer':user['id'],'csrf':csrf_token(request)})
 
+    @app.get('/api/instant-chat/rooms')
+    def rooms(request: Request, before: int | None = None):
+        user=require_user(request)
+        return private({**chat.rooms(get_repo(request),user,before),'viewer':user['id']})
+
     @app.put('/api/instant-chat/preferences')
     async def save_preferences(request: Request):
         user, data = await mutation(request)

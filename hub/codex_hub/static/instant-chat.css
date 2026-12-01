@@ -22,6 +22,18 @@
 :is(.ic-dialog,.ic-settings-dialog) [hidden] { display:none!important; }
 .ic-head { display:flex; align-items:center; gap:8px; padding:14px 20px; border-bottom:1px solid var(--ic-line); }
 .ic-head h2 { margin:0 auto 0 0; font-family:inherit; font-weight:650; font-size:18px; line-height:1.4; letter-spacing:.015em; }
+.ic-head .ic-nav { display:inline-flex; align-items:center; justify-content:center; gap:5px; flex:none; }
+.ic-nav span { font-size:13px; white-space:nowrap; }
+.ic-nav:disabled { opacity:.45; cursor:default; }
+.ic-history-dialog { max-height:min(620px,85dvh); }
+.ic-room-list { display:grid; gap:5px; padding:12px; overflow:auto; min-height:0; }
+.ic-room { display:grid; gap:4px; width:100%; min-width:0; padding:12px 14px; text-align:left; border:1px solid transparent; border-radius:14px; color:var(--ic-text); background:transparent; font:inherit; cursor:pointer; }
+.ic-room:hover,.ic-room:focus-visible { background:#ffffff0c; }
+.ic-room[aria-current=true] { background:#dfceb712; border-color:#a99c884d; }
+.ic-room strong { font-size:14px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ic-room small { color:var(--ic-muted); font-size:12px; }
+.ic-history-dialog > .ic-status { margin:0 14px 12px; }
+.ic-history-dialog > .ic-quiet { margin:0 14px 12px; }
 .ic-quiet,.ic-model,.ic-send,.ic-save { font:inherit; cursor:pointer; border:0; }
 .ic-quiet,.ic-model { border-radius:14px; padding:6px 10px; color:var(--ic-muted); background:transparent; }
 .ic-quiet:hover,.ic-model:hover,.ic-model[aria-expanded=true] { background:#ffffff10; color:var(--ic-text); }
@@ -93,6 +105,12 @@
   .ic-dialog[open] { inset:var(--ic-top,0px) 0 auto; margin:0 auto; width:100%; max-width:100%; height:var(--ic-height,100dvh); max-height:var(--ic-height,100dvh); border:0; border-radius:0; }
   .ic-settings-dialog[open] { top:calc(var(--ic-top,0px) + 8px); bottom:auto; margin:0 auto; max-height:calc(var(--ic-height,100dvh) - 16px); }
   .ic-head { padding:calc(8px + env(safe-area-inset-top)) 12px 8px; }
+  .ic-head .ic-nav { width:40px; padding:6px; }
+  .ic-nav span { display:none; }
+  #ic-chat > .ic-head { gap:2px; }
+  #ic-chat > .ic-head h2 { font-size:17px; white-space:nowrap; }
+  #ic-chat > .ic-head > img { width:26px; height:26px; }
+  #ic-chat > .ic-head > a,#ic-chat > .ic-head > [data-ic-settings] { padding-inline:7px; }
   .ic-head button,.ic-model,.ic-send { min-height:44px; }
   .ic-send { width:44px; }
   .ic-attach { width:44px; height:44px; }

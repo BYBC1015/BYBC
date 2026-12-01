@@ -26,17 +26,18 @@ button,a{border-radius:20px;padding:9px 16px;font:inherit;background:#dccbb3;col
   if (isChat) {
     const input = byId('draft');
     byId('editor').hidden = false;
-    let viewer = '', scratch = {}, original = '';
+    let viewer = '', scratch = {}, original = '', room = '';
     try {
       viewer = sessionStorage.getItem(scope + '.viewer') || '';
       scratch = JSON.parse(sessionStorage.getItem(scope + '.scratch') || '{}');
       const old = viewer ? JSON.parse(sessionStorage.getItem('hub.instant.v1.' + viewer + '.' + root.pathname + 'api/instant-chat') || '{}') : {};
+      room = scratch.user === viewer && scratch.room ? scratch.room : old.room || '';
       original = scratch.user === viewer ? (scratch.base || '') : old.draft || '';
       input.value = scratch.user === viewer ? scratch.text : old.draft || '';
     } catch {}
     input.addEventListener('input', () => {
       try {
-        const value = JSON.stringify({user:viewer, text:input.value, base:original});
+        const value = JSON.stringify({user:viewer, room, text:input.value, base:original});
         sessionStorage.setItem(scope + '.scratch', value);
         if (viewer) localStorage.setItem(scope + '.scratch.' + viewer, value);
         byId('status').textContent = viewer ? '草稿已保存在本机，联网后可以发送。' : '草稿已保存在此标签页，登录后可以带入聊天。';

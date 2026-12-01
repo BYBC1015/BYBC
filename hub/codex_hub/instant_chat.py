@@ -190,7 +190,32 @@ class InstantChat:
             room = last['room'] if last else None
         turns = db.execute(f'SELECT {TURN_FIELDS} FROM hub_instant_turns WHERE user_id=? AND room=? ORDER BY id DESC LIMIT 50',
                            (user['id'], room)).fetchall()
-        return dict(room=room, turns=[self.decorate(db, user['id'], r) for r in reversed(turns)])
+        first = db.execute('SELECT substr(question,1,160) FROM hub_instant_turns WHERE user_id=? AND room=? ORDER BY id LIMIT 1',
+                           (user['id'],room)).fetchone()
+        return dict(room=room, title=self.room_title(first[0]) if first else '',
+                    turns=[self.decorate(db, user['id'], r) for r in reversed(turns)])
+
+    @staticmethod
+    def room_title(question):
+        return ' '.join(question.split())[:60] or '图片与文件'
+
+    def rooms(self, repo, user, before=None):
+        if before is not None and (type(before) is not int or not 0<before<2**63):
+            raise ChatError(422,'对话列表页码无效。')
+        db=repo.connection
+        with db:
+            self._expire(db,user['id'])
+        rows=db.execute('''SELECT grouped.*,substr(first.question,1,160) question,last.created_at updated_at
+            FROM (SELECT room,MIN(id) first_id,MAX(id) last_id,COUNT(*) turn_count,
+                         MAX(CASE WHEN state='running' THEN 1 ELSE 0 END) running
+                  FROM hub_instant_turns WHERE user_id=? GROUP BY room HAVING MAX(id)<?
+                  ORDER BY MAX(id) DESC LIMIT 51) grouped
+            JOIN hub_instant_turns first ON first.id=grouped.first_id
+            JOIN hub_instant_turns last ON last.id=grouped.last_id ORDER BY grouped.last_id DESC''',
+            (user['id'],before if before is not None else 2**63-1)).fetchall()
+        return dict(rooms=[dict(room=row['room'],title=self.room_title(row['question']),updated_at=row['updated_at'],
+                              turn_count=row['turn_count'],running=bool(row['running'])) for row in rows[:50]],
+                    next_before=rows[49]['last_id'] if len(rows)>50 else None)
 
     def decorate(self, db, user_id, row):
         progress=db.execute('SELECT stage FROM hub_instant_progress WHERE turn_id=?',(row['id'],)).fetchone()
