@@ -16,6 +16,7 @@ def register_instant_chat_routes(app):
     chat = InstantChat(app.state.settings)
     app.state.instant_chat = chat
     upload_slot = asyncio.Semaphore(1)
+    receive_slots = asyncio.Semaphore(4)
     app.router.add_event_handler('shutdown', chat.stop)
 
     def private(data, status=200):
@@ -31,21 +32,31 @@ def register_instant_chat_routes(app):
         data = await object_body(request)
         return require_user(request), data
 
+    async def read_upload(request):
+        # Slow network bodies must not hold the image processing slot or block delivery of generated images.
+        try:
+            with anyio.fail_after(180):
+                async with receive_slots:
+                    raw=bytearray()
+                    async for chunk in request.stream():
+                        if len(raw)+len(chunk)>MAX_FILE_BYTES:
+                            raise ChatError(413,'单个文件请控制在 20 MB 以内。')
+                        raw.extend(chunk)
+                    return bytes(raw)
+        except TimeoutError:
+            raise ChatError(408,'文件上传等待超时，草稿仍保留，请重试上传。') from None
+
     @app.post('/api/instant-chat/attachments/{key}')
     async def upload(request: Request, key: str):
         user = require_user(request)
         verify_csrf_token(request, request.headers.get('x-csrf-token', ''))
         identifier(key)
         name = unquote(request.headers.get('x-file-name', ''))
-        # Bound both compressed input and image decode concurrency on the small Hub server.
+        raw = await read_upload(request)
+        # Decode one image at a time; receive up to four bounded bodies independently.
         async with upload_slot:
-            raw = bytearray()
-            async for chunk in request.stream():
-                if len(raw) + len(chunk) > MAX_FILE_BYTES:
-                    raise ChatError(413, '单个文件请控制在 20 MB 以内。')
-                raw.extend(chunk)
             result = await anyio.to_thread.run_sync(chat.attachments.save, get_repo(request).connection,
-                                                    user['id'], key, name, bytes(raw))
+                                                    user['id'], key, name, raw)
         return private({'attachment':result, 'viewer':user['id']})
 
     @app.get('/api/instant-chat/attachments/{key}')
@@ -81,9 +92,15 @@ def register_instant_chat_routes(app):
         return private({**chat.options(user,get_repo(request)), 'viewer':user['id'],'csrf':csrf_token(request)})
 
     @app.get('/api/instant-chat/rooms')
-    def rooms(request: Request, before: int | None = None):
+    def rooms(request: Request, before: int | None = None, known: str = ''):
         user=require_user(request)
-        return private({**chat.rooms(get_repo(request),user,before),'viewer':user['id']})
+        return private({**chat.rooms(get_repo(request),user,before,known.split(',') if known else []),'viewer':user['id']})
+
+    @app.delete('/api/instant-chat/rooms/{room}')
+    def delete_room(request: Request, room: str):
+        user=require_user(request)
+        verify_csrf_token(request,request.headers.get('x-csrf-token',''))
+        return private({**chat.delete_room(get_repo(request),user,room),'viewer':user['id']})
 
     @app.put('/api/instant-chat/preferences')
     async def save_preferences(request: Request):
@@ -137,11 +154,7 @@ def register_instant_chat_routes(app):
         repo=get_repo(request)
         user_id=chat.output_owner(repo,device_id,turn_id,request.headers.get('x-chat-claim',''))
         identifier(key)
+        raw=await read_upload(request)
         async with upload_slot:
-            raw=bytearray()
-            async for chunk in request.stream():
-                if len(raw)+len(chunk)>MAX_FILE_BYTES:
-                    raise ChatError(413,'生成图片超过 20 MB，未能接收。')
-                raw.extend(chunk)
-            item=await anyio.to_thread.run_sync(chat.attachments.save_output,repo.connection,user_id,turn_id,key,bytes(raw))
+            item=await anyio.to_thread.run_sync(chat.attachments.save_output,repo.connection,user_id,turn_id,key,raw)
         return private({'output':item})

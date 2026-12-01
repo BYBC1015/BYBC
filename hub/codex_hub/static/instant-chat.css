@@ -27,6 +27,12 @@
 .ic-nav:disabled { opacity:.45; cursor:default; }
 .ic-history-dialog { max-height:min(620px,85dvh); }
 .ic-room-list { display:grid; gap:5px; padding:12px; overflow:auto; min-height:0; }
+.ic-room-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px; }
+.ic-delete { min-height:40px; font-size:12px; }
+.ic-delete:disabled { opacity:.4; cursor:default; }
+.ic-delete-prompt { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:6px; padding:8px 12px; border:1px solid #b4866b66; border-radius:12px; }
+.ic-delete-prompt span { width:100%; color:var(--ic-muted); font-size:12px; }
+.ic-delete-prompt .ic-delete-confirm { color:#f2b5a5; }
 .ic-room { display:grid; gap:4px; width:100%; min-width:0; padding:12px 14px; text-align:left; border:1px solid transparent; border-radius:14px; color:var(--ic-text); background:transparent; font:inherit; cursor:pointer; }
 .ic-room:hover,.ic-room:focus-visible { background:#ffffff0c; }
 .ic-room[aria-current=true] { background:#dfceb712; border-color:#a99c884d; }
@@ -112,6 +118,7 @@
   #ic-chat > .ic-head > img { width:26px; height:26px; }
   #ic-chat > .ic-head > a,#ic-chat > .ic-head > [data-ic-settings] { padding-inline:7px; }
   .ic-head button,.ic-model,.ic-send { min-height:44px; }
+  .ic-delete,.ic-delete-prompt button { min-height:44px; }
   .ic-send { width:44px; }
   .ic-attach { width:44px; height:44px; }
   .ic-attachment { width:200px; padding:5px; }

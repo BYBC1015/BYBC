@@ -317,10 +317,12 @@ def test_wifi_login_response_recovers_in_place_without_sending(chat_server, repo
             page.locator('[name=username]').fill('owner')
             page.locator('[name=password]').fill('owner-password')
             page.locator('button[type=submit]').click()
-            pw.expect(page.locator('#ic-status')).to_contain_text('暂时无法连接')
+            pw.expect(page.locator('#ic-text')).to_be_visible()
             page.locator('#ic-text').fill('边等边写')
             pw.expect(page.locator('#ic-model')).to_be_enabled(timeout=12000)
             pw.expect(page.locator('#ic-text')).to_have_value('边等边写')
+            pw.expect(page.locator('#ic-status')).to_be_hidden()
+            assert page.url == base + '/instant-chat'
             assert interrupted == ['GET'] and calls == []
         finally:
             browser.close()

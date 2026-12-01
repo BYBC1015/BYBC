@@ -27,6 +27,7 @@
   let current = new Map();
   const history = byId('history'), roomFiles = new Map();
   let knownRooms = new Map(), historySerial = 0, historyCursor = null, historyLoading = false;
+  let deleteConfirm = '', deleting = '', historyRetry, historyDelay = 2000, polling = null;
   if (input.value) remember();
   else input.value = memory.draft || '';
 
@@ -85,7 +86,7 @@
     element.textContent = message || '';
     element.hidden = !message;
   }
-  async function api(path, method = 'GET', data, refresh = true) {
+  async function api(path, method = 'GET', data, refresh = true, attempt = 0) {
     const init = {method, credentials:'same-origin', cache:'no-store', headers:{Accept:'application/json'}};
     if (data) {
       init.headers['X-CSRF-Token'] = chat.dataset.csrf;
@@ -99,10 +100,12 @@
       }
     }
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), data instanceof File ? 60000 : 12000);
+    const timeout = setTimeout(() => controller.abort(), data instanceof File ? 180000 : method === 'GET' ? 25000 : 45000);
     try {
       const response = await fetch(chat.dataset.api + path, {...init, redirect:'error', signal:controller.signal});
-      if (!(response.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) throw new Error();
+      if (!(response.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) {
+        throw Object.assign(new Error('连接暂时不可用。'),response.status >= 500 ? {status:response.status} : {});
+      }
       const body = await response.json();
       if (response.status === 401) throw Object.assign(new Error('登录已过期，请重新登录 Hub。'), {status:401});
       if (body.viewer !== undefined && String(body.viewer) !== chat.dataset.user) {
@@ -116,8 +119,15 @@
       if (!response.ok) throw Object.assign(new Error(typeof body.detail === 'string' ? body.detail : '请求失败，请稍后再试。'), {status:response.status});
       return body;
     } catch (error) {
-      if (error.status) throw error;
-      throw new Error('暂时无法连接 Hub。');
+      clearTimeout(timeout);
+      const retryable = !error.status || [408,502,503,504].includes(error.status);
+      // Only repeat reads. A message POST may already have started a paid request.
+      if (method === 'GET' && retryable && attempt < 1 && navigator.onLine !== false) {
+        await new Promise(resolve => setTimeout(resolve,800));
+        return api(path,method,data,refresh,attempt+1);
+      }
+      if (error.status) throw Object.assign(error,{retryable});
+      throw Object.assign(new Error(controller.signal.aborted ? '连接较慢，读取结果超时。' : '暂时无法连接 Hub。'),{retryable:true});
     } finally { clearTimeout(timeout); }
   }
   function choiceLabel(item) {
@@ -144,11 +154,11 @@
     const switching = sending || attachments.some(file => ['uploading','checking'].includes(file.state));
     byId('new').disabled = byId('history-open').disabled = switching || !validRoom(room);
   }
-  function switchRoom(next, fresh = false) {
-    if (!validRoom(room) || !validRoom(next) || sending || attachments.some(file => ['uploading','checking'].includes(file.state))) return;
+  function switchRoom(next, fresh = false, discard = false) {
+    if (!validRoom(next) || (!discard && (!validRoom(room) || sending || attachments.some(file => ['uploading','checking'].includes(file.state))))) return;
     if (next === room) { history.close(); input.focus(); return; }
-    remember();
-    if (validRoom(room)) {
+    if (!discard) remember();
+    if (!discard && validRoom(room)) {
       // Bind drafts written by older offline shells before leaving their conversation.
       if (standalone) for (const [storage,key] of [[sessionStorage,phoneScope+'.scratch'],[localStorage,phoneScope+'.scratch.'+chat.dataset.user]]) {
         try {
@@ -164,6 +174,7 @@
     }
     const saved = memory.rooms[next] || {};
     ++revision; loading = false; loaded = false;
+    if (discard) sending = false;
     clearTimeout(pollTimer); clearTimeout(recoveryTimer);
     room = next; pending = saved.pending || null; memory.retry = saved.retry;
     if (!fresh) memory.selection = saved.selection;
@@ -179,6 +190,45 @@
     renderAttachments(); remember(); controls();
     input.focus({preventScroll:true}); loadChat();
   }
+  function forgetRoom(key, broadcast = false) {
+    if (!validRoom(key)) return;
+    const files = key === room ? attachments : roomFiles.get(key) || [];
+    for (const item of files) if (item.preview) URL.revokeObjectURL(item.preview);
+    delete memory.rooms[key]; roomFiles.delete(key); knownRooms.delete(key);
+    for (const [storage,name] of [[sessionStorage,phoneScope+'.scratch'],[localStorage,phoneScope+'.scratch.'+chat.dataset.user]]) {
+      try {
+        const draft = JSON.parse(storage.getItem(name) || 'null');
+        if (draft?.room === key && draft.user === chat.dataset.user) storage.removeItem(name);
+      } catch {}
+    }
+    if (room === key) switchRoom(id(),true,true);
+    remember();
+    if (broadcast) try { localStorage.setItem(storageKey+'.deleted',JSON.stringify({room:key,at:Date.now()})); } catch {}
+  }
+  window.addEventListener('storage', event => {
+    if (event.key !== storageKey+'.deleted' || !event.newValue) return;
+    try { forgetRoom(JSON.parse(event.newValue).room); if (history.open) renderRooms(); } catch {}
+  });
+  async function deleteRoom(key) {
+    if (deleting) return;
+    deleting = key; ++historySerial; clearTimeout(historyRetry); renderRooms();
+    note(byId('history-status'),'正在删除对话…');
+    try {
+      await api('/rooms/'+encodeURIComponent(key),'DELETE',{});
+      forgetRoom(key,true); deleteConfirm = '';
+      note(byId('history-status'),'对话已删除。');
+    } catch (error) {
+      let deleted = false;
+      if (error.retryable) try {
+        const receipt = await api('/rooms?known='+encodeURIComponent(key));
+        deleted = receipt.deleted_rooms?.includes(key);
+      } catch {}
+      if (deleted) { forgetRoom(key,true); deleteConfirm = ''; note(byId('history-status'),'对话已删除。'); }
+      else note(byId('history-status'),error.message + (error.retryable ? ' 删除结果尚未确认，可重试删除。' : ''));
+    } finally {
+      deleting = ''; historyLoading = false; byId('history-more').disabled = false; renderRooms();
+    }
+  }
   byId('new').addEventListener('click', () => {
     if (loaded && !current.size && !input.value && !attachments.length && !pending) { input.focus(); return; }
     switchRoom(id(), true);
@@ -193,7 +243,9 @@
     }
     byId('rooms').replaceChildren(...Array.from(entries.values()).sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at)).map(item => {
       const saved = memory.rooms[item.room];
+      const row = document.createElement('div'); row.className = 'ic-room-row';
       const button = document.createElement('button'); button.type = 'button'; button.className = 'ic-room';
+      button.disabled = !!deleting;
       button.dataset.room = item.room; button.setAttribute('aria-current',String(item.room === room));
       const title = document.createElement('strong'); title.textContent = item.title;
       const detail = document.createElement('small');
@@ -201,36 +253,71 @@
       const date = new Date(item.updated_at);
       detail.textContent = [item.room === room ? '当前对话' : '',draft ? '有草稿' : '',
         (typeof item.running === 'boolean' ? item.running : saved?.pending) ? '回复中' : '',Number.isNaN(date.valueOf()) ? '' : date.toLocaleDateString()].filter(Boolean).join(' · ');
-      button.append(title,detail); button.onclick = () => switchRoom(item.room); return button;
+      button.append(title,detail); button.onclick = () => switchRoom(item.room);
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'ic-quiet ic-delete';
+      remove.textContent = '删除'; remove.setAttribute('aria-label','删除对话：'+item.title);
+      remove.disabled = !!deleting || item.running === true;
+      remove.title = item.running ? '回复结束后可删除' : '删除这段对话';
+      remove.onclick = () => { deleteConfirm = item.room; renderRooms(); byId('rooms').querySelector('.ic-delete-confirm')?.focus(); };
+      row.append(button,remove);
+      if (deleteConfirm === item.room) {
+        const confirm = document.createElement('div'); confirm.className = 'ic-delete-prompt';
+        const text = document.createElement('span'); text.textContent = '删除此对话的消息和草稿？无法撤销。';
+        const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'ic-quiet'; cancel.textContent = '取消';
+        cancel.disabled = !!deleting; cancel.onclick = () => { deleteConfirm = ''; renderRooms(); };
+        const yes = document.createElement('button'); yes.type = 'button'; yes.className = 'ic-quiet ic-delete-confirm';
+        yes.textContent = deleting ? '正在删除…' : '确认删除'; yes.disabled = !!deleting; yes.onclick = () => deleteRoom(item.room);
+        confirm.append(text,cancel,yes); row.append(confirm);
+      }
+      return row;
     }));
     return entries.size;
   }
   async function loadRooms(more = false) {
+    if (deleting) return;
+    clearTimeout(historyRetry);
     const serial = ++historySerial;
     historyLoading = true; byId('history-more').disabled = true;
     if (!more) { knownRooms = new Map(); historyCursor = null; }
     renderRooms(); note(byId('history-status'), '正在读取对话…');
     try {
-      const data = await api('/rooms' + (more && historyCursor ? '?before=' + historyCursor : ''));
+      const cached = Object.keys(memory.rooms).filter(validRoom), groups = [];
+      for (let index=0; index<cached.length; index+=80) groups.push(cached.slice(index,index+80));
+      if (!groups.length) groups.push([]);
+      let data;
+      for (const group of groups) {
+        const params = new URLSearchParams();
+        if (more && historyCursor) params.set('before',historyCursor);
+        if (group.length) params.set('known',group.join(','));
+        const result = await api('/rooms' + (params.size ? '?'+params : ''));
+        if (serial !== historySerial || !history.open) return;
+        for (const key of result.deleted_rooms || []) forgetRoom(key);
+        data ||= result;
+      }
       if (serial !== historySerial || !history.open) return;
       for (const item of data.rooms) if (validRoom(item.room)) knownRooms.set(item.room,item);
       historyCursor = data.next_before;
+      historyDelay = 2000;
       byId('history-more').hidden = !historyCursor;
       note(byId('history-status'), renderRooms() ? '' : '还没有历史对话。');
     } catch (error) {
       if (serial !== historySerial || !history.open) return;
       note(byId('history-status'),error.message + ' 已保留本机草稿。');
       byId('history-more').hidden = false; byId('history-more').textContent = '重新读取';
+      if (error.retryable) {
+        historyRetry = setTimeout(() => { if (history.open) loadRooms(more); },historyDelay);
+        historyDelay = Math.min(historyDelay*2,30000);
+      }
     } finally {
       if (serial === historySerial) { historyLoading = false; byId('history-more').disabled = false; }
     }
   }
   byId('history-open').addEventListener('click', () => {
-    remember(); closePicker(); history.showModal(); fitViewport();
+    deleteConfirm = ''; remember(); closePicker(); history.showModal(); fitViewport();
     byId('history-more').textContent = '加载更多'; byId('history-more').hidden = true; loadRooms();
   });
   byId('history-close').addEventListener('click', () => history.close());
-  history.addEventListener('close', () => { ++historySerial; historyLoading = false; });
+  history.addEventListener('close', () => { ++historySerial; historyLoading = false; clearTimeout(historyRetry); });
   byId('history-more').addEventListener('click', () => { if (!historyLoading) loadRooms(!!historyCursor); });
   const attachmentUrl = (item, download = false) => chat.dataset.api + '/attachments/' + encodeURIComponent(item.id)
     + '/content' + (download ? '?download=true' : '');
@@ -272,9 +359,13 @@
     item.state = 'checking'; changedAttachments();
     try {
       const data = await api('/attachments/' + encodeURIComponent(item.id));
+      if (!attachments.includes(item)) return;
       Object.assign(item, data.attachment, {state:'ready'});
+      item.recoverable = false;
     } catch (error) {
+      if (!attachments.includes(item)) return;
       item.state = 'error';
+      item.recoverable = !!error.retryable;
       item.error = error.status === 404 ? (item.file ? '尚未上传成功，请重试。' : '文件未上传成功，请移除后重新选择。') : error.message;
     }
     changedAttachments();
@@ -286,7 +377,7 @@
       const data = await api('/attachments/' + encodeURIComponent(item.id), 'POST', item.file);
       Object.assign(item, data.attachment, {state:'ready'});
     } catch (error) {
-      if (!error.status || error.status >= 500) {
+      if (!error.status || error.status >= 500 || error.status === 408) {
         // Check a possibly lost receipt before offering an explicit retry with the same upload ID.
         await recoverAttachment(item); return;
       }
@@ -491,12 +582,21 @@
     const target = pending;
     const serial = revision;
     if (!target || !isOpen() || document.hidden) return;
+    if (polling?.serial === serial && polling?.key === target.request_key) return;
+    const check = {serial,key:target.request_key}; polling = check;
     try {
       const data = await api('/turns/' + encodeURIComponent(target.request_key));
       if (serial === revision && pending?.request_key === target.request_key) accept(data.turn);
     } catch (error) {
       if (serial !== revision || pending?.request_key !== target.request_key) return;
       if (error.status === 404) {
+        // Another device may have deleted the conversation; do not offer to recreate it.
+        try {
+          const state = await api('/rooms?known='+encodeURIComponent(room));
+          if (serial !== revision) return;
+          if (state.deleted_rooms?.includes(room)) { forgetRoom(room); return; }
+        } catch {}
+        if (serial !== revision || pending?.request_key !== target.request_key) return;
         // A lost POST response may race this GET. The next explicit send reuses its original request key.
         if (typeof target.text === 'string') { memory.retry = target; if (!input.value) input.value = target.text; }
         pending = null;
@@ -505,10 +605,11 @@
         note(byId('status'), '没有查到已发送的消息，可再次点击发送。');
         return;
       }
-      note(byId('status'), error.status === 401 ? error.message : error.message + ' 正在恢复消息。');
+      note(byId('status'), error.status === 401 ? error.message : error.message + ' 正在重新连接并查询已有回复，不会重复发送。');
       pollDelay = Math.min(30000, pollDelay * 2);
-      if (error.status !== 401) schedule();
-    }
+      if (error.status === 401) { needsLogin = true; byId('recover').hidden = false; }
+      else schedule();
+    } finally { if (polling === check) polling = null; }
   }
   async function loadChat() {
     if (loading || sending) return;
@@ -531,13 +632,14 @@
       needsLogin = false;
       recoveryDelay = 2000;
       restoreOfflineDraft();
-      for (const item of attachments) if (item.state === 'checking') recoverAttachment(item);
+      for (const item of attachments) if (item.state === 'checking' || item.recoverable) recoverAttachment(item);
       note(byId('status'), '');
       remember();
       controls();
       schedule();
     } catch (error) {
       if (serial !== revision) return;
+      if (error.status === 410) { forgetRoom(room); return; }
       loaded = false; needsLogin = error.status === 401;
       controls();
       note(byId('status'), error.message);
@@ -565,7 +667,11 @@
     else schedule();
   }
   document.addEventListener('visibilitychange', reconnect);
-  window.addEventListener('online', () => { recoveryDelay = 2000; pollDelay = 430; reconnect(); });
+  window.addEventListener('online', () => {
+    recoveryDelay = 2000; pollDelay = 430; reconnect();
+    for (const item of attachments) if (item.recoverable) recoverAttachment(item);
+    if (history.open && !deleting) loadRooms();
+  });
   window.addEventListener('offline', () => {
     loaded = false; clearTimeout(pollTimer); clearTimeout(recoveryTimer); controls();
     note(byId('status'), '网络已断开，可以继续写草稿。');
@@ -602,23 +708,33 @@
     pending = {room, request_key:requestKey, choice, effort:selectedEffort, text, attachments:files};
     delete memory.retry;
     sending = true;
+    const serial = revision;
+    let reloadAfterSend = false;
     remember();
     controls();
     renderAttachments();
     note(byId('status'), '正在发送…');
     try {
       const result = await api('/turns','POST',pending);
+      if (serial !== revision) return;
       if (input.value.trim() === text) input.value = '';
       accept(result.turn);
       feed.scrollTop = feed.scrollHeight;
     } catch (error) {
-      note(byId('status'), error.message);
+      if (serial !== revision) return;
+      note(byId('status'), error.message + (error.retryable ? ' 正在核对是否送达，不会重复提交。' : ''));
       // On ambiguous failures only look up the receipt. Never replay a paid request in the background.
-      if (error.status && error.status < 500) {
+      if (error.status && error.status < 500 && !error.retryable) {
         pending = null;
-        if (error.status === 409) await loadChat();
+        if (error.status === 410) { forgetRoom(room); return; }
+        if (error.status === 409) reloadAfterSend = true;
       }
-    } finally { sending = false; remember(); controls(); renderAttachments(); schedule(); }
+    } finally {
+      if (serial === revision) {
+        sending = false; remember(); controls(); renderAttachments();
+        if (reloadAfterSend) loadChat(); else schedule();
+      }
+    }
   });
 
   function prefFields() {

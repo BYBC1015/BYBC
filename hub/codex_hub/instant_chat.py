@@ -41,6 +41,10 @@ def initialize_instant_chat(db):
         CREATE INDEX IF NOT EXISTS instant_room ON hub_instant_turns(user_id,room,id);
         CREATE UNIQUE INDEX IF NOT EXISTS instant_one_writer ON hub_instant_turns(user_id,room) WHERE state='running';
         CREATE INDEX IF NOT EXISTS instant_shared_usage ON hub_instant_turns(provider,created_at) WHERE shared_key=1;
+        CREATE TABLE IF NOT EXISTS hub_instant_deleted_rooms (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            room TEXT NOT NULL, deleted_at TEXT NOT NULL, PRIMARY KEY(user_id,room)
+        );
         CREATE TABLE IF NOT EXISTS hub_instant_device_jobs (
             turn_id INTEGER PRIMARY KEY REFERENCES hub_instant_turns(id) ON DELETE CASCADE,
             device_id INTEGER NOT NULL REFERENCES devices(id), claim TEXT, seq INTEGER NOT NULL DEFAULT 0
@@ -182,6 +186,8 @@ class InstantChat:
 
     def transcript(self, repo, user, room=None):
         db = repo.connection
+        if room and self.room_deleted(db,user['id'],room):
+            raise ChatError(410,'这段对话已删除，请开始新对话。')
         with db:
             self._expire(db, user['id'])
         if not room:
@@ -199,10 +205,31 @@ class InstantChat:
     def room_title(question):
         return ' '.join(question.split())[:60] or '图片与文件'
 
-    def rooms(self, repo, user, before=None):
+    @staticmethod
+    def room_deleted(db, user_id, room):
+        return db.execute('SELECT 1 FROM hub_instant_deleted_rooms WHERE user_id=? AND room=?',(user_id,room)).fetchone() is not None
+
+    def delete_room(self, repo, user, room):
+        room=identifier(room)
+        db=repo.connection
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            self._expire(db,user['id'])
+            if db.execute("SELECT 1 FROM hub_instant_turns WHERE user_id=? AND room=? AND state='running'",
+                          (user['id'],room)).fetchone():
+                raise ChatError(409,'这段对话仍在生成，请等回复结束后删除。')
+            # Keep a content-free fence so delayed submissions from other tabs cannot recreate a deleted room.
+            db.execute('INSERT OR IGNORE INTO hub_instant_deleted_rooms VALUES (?,?,?)',(user['id'],room,utc_now()))
+            db.execute('DELETE FROM hub_instant_turns WHERE user_id=? AND room=?',(user['id'],room))
+        return dict(room=room,deleted=True)
+
+    def rooms(self, repo, user, before=None, known=()):
         if before is not None and (type(before) is not int or not 0<before<2**63):
             raise ChatError(422,'对话列表页码无效。')
         db=repo.connection
+        if len(known)>80:
+            raise ChatError(422,'一次最多核对 80 段对话。')
+        known=[identifier(key) for key in known]
         with db:
             self._expire(db,user['id'])
         rows=db.execute('''SELECT grouped.*,substr(first.question,1,160) question,last.created_at updated_at
@@ -213,9 +240,11 @@ class InstantChat:
             JOIN hub_instant_turns first ON first.id=grouped.first_id
             JOIN hub_instant_turns last ON last.id=grouped.last_id ORDER BY grouped.last_id DESC''',
             (user['id'],before if before is not None else 2**63-1)).fetchall()
+        deleted=[row['room'] for row in db.execute('SELECT room FROM hub_instant_deleted_rooms WHERE user_id=? AND room IN ('+
+                 ','.join('?' for _ in known)+')',(user['id'],*known))] if known else []
         return dict(rooms=[dict(room=row['room'],title=self.room_title(row['question']),updated_at=row['updated_at'],
                               turn_count=row['turn_count'],running=bool(row['running'])) for row in rows[:50]],
-                    next_before=rows[49]['last_id'] if len(rows)>50 else None)
+                    next_before=rows[49]['last_id'] if len(rows)>50 else None,deleted_rooms=deleted)
 
     def decorate(self, db, user_id, row):
         progress=db.execute('SELECT stage FROM hub_instant_progress WHERE turn_id=?',(row['id'],)).fetchone()
@@ -248,6 +277,8 @@ class InstantChat:
         with db:
             db.execute('BEGIN IMMEDIATE')
             self._expire(db, user['id'])
+            if self.room_deleted(db,user['id'],room):
+                raise ChatError(410,'这段对话已删除，请开始新对话。')
             existing = db.execute(f'SELECT {TURN_FIELDS} FROM hub_instant_turns WHERE user_id=? AND request_key=?',
                                   (user['id'], request_key)).fetchone()
             if existing:
