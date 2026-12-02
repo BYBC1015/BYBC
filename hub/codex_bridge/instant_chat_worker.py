@@ -16,6 +16,7 @@ from .config import load_config
 
 
 OPENAI = 'https://api.openai.com/v1'
+MAX_CONCURRENT_TURNS = 4
 
 
 async def available():
@@ -87,6 +88,7 @@ async def serve(config,*,outbox=None):
 async def poll(client,*,outbox=None):
     inflight = set()
     active=set()
+    capacity_changed=asyncio.Event()
     probe_at = 0
     reachable = False
     async def recover():
@@ -103,7 +105,9 @@ async def poll(client,*,outbox=None):
                 await asyncio.sleep(5)
                 continue
             try:
-                reply = await client.post('api/instant-chat/device/claim', json={'capacity':len(inflight)<2,'wait':True,'image_tools':True})
+                capacity_changed.clear()
+                capacity = len(inflight)<MAX_CONCURRENT_TURNS
+                reply = await client.post('api/instant-chat/device/claim', json={'capacity':capacity,'wait':capacity,'image_tools':True})
                 reply.raise_for_status()
                 job = reply.json().get('job')
                 if job:
@@ -113,9 +117,14 @@ async def poll(client,*,outbox=None):
                     def settled(done,turn_id=job['turn_id']):
                         inflight.discard(done)
                         active.discard(turn_id)
+                        capacity_changed.set()
                         if not done.cancelled():
                             done.exception()
                     task.add_done_callback(settled)
+                elif not capacity:
+                    # Keep presence fresh, but wake as soon as one of our own tasks finishes.
+                    try: await asyncio.wait_for(capacity_changed.wait(),timeout=8)
+                    except asyncio.TimeoutError: pass
             except (httpx.HTTPError,OSError,ValueError):
                 await asyncio.sleep(8)
     finally:

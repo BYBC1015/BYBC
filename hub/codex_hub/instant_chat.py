@@ -27,6 +27,7 @@ EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 TURN_FIELDS = 'id,room,request_key,choice,model,effort,question,answer,state,error,created_at'
 MAX_QUESTION = 8000
 MAX_ANSWER = 64000
+STALE_CONNECTION = '上次连接中断，已保留收到的文字。'
 
 
 def initialize_instant_chat(db):
@@ -177,12 +178,25 @@ class InstantChat:
         return self.options(user,repo)
 
     def _expire(self, db, user_id):
+        from .instant_openai import IMAGE_TIMEOUT
         cutoff = time.time() - self.settings.server_ai_request_timeout_seconds - 30
-        if not db.execute("""SELECT 1 FROM hub_instant_turns WHERE user_id=? AND state='running'
-                          AND touched<? LIMIT 1""", (user_id, cutoff)).fetchone():
-            return
-        db.execute("""UPDATE hub_instant_turns SET state='interrupted',error='上次连接中断，已保留收到的文字。'
-            WHERE user_id=? AND state='running' AND touched<?""", (user_id, cutoff))
+        device_cutoff = time.time() - max(IMAGE_TIMEOUT, self.settings.server_ai_request_timeout_seconds) - 120
+        # Waiting for capacity is not a lost model connection. A claimed image job has
+        # its own longer budget, and a temporary receipt outage must not kill its result.
+        stale = """user_id=? AND state='running' AND (
+              (touched<? AND NOT EXISTS (SELECT 1 FROM hub_instant_device_jobs j WHERE j.turn_id=hub_instant_turns.id))
+              OR (touched<? AND EXISTS (SELECT 1 FROM hub_instant_device_jobs j
+                  WHERE j.turn_id=hub_instant_turns.id AND j.claim IS NOT NULL)))"""
+        params=(user_id,cutoff,device_cutoff)
+        if db.execute('SELECT 1 FROM hub_instant_turns WHERE '+stale+' LIMIT 1',params).fetchone():
+            db.execute("UPDATE hub_instant_turns SET state='interrupted',error=? WHERE "+stale,(STALE_CONNECTION,*params))
+
+    @staticmethod
+    def room_executing(db, user_id, room):
+        return bool(db.execute("""SELECT 1 FROM hub_instant_turns t
+            LEFT JOIN hub_instant_device_jobs j ON j.turn_id=t.id
+            WHERE t.user_id=? AND t.room=? AND t.state='running'
+              AND (j.turn_id IS NULL OR j.claim IS NOT NULL) LIMIT 1""",(user_id,room)).fetchone())
 
     def transcript(self, repo, user, room=None):
         db = repo.connection
@@ -215,8 +229,7 @@ class InstantChat:
         with db:
             db.execute('BEGIN IMMEDIATE')
             self._expire(db,user['id'])
-            if db.execute("SELECT 1 FROM hub_instant_turns WHERE user_id=? AND room=? AND state='running'",
-                          (user['id'],room)).fetchone():
+            if self.room_executing(db,user['id'],room):
                 raise ChatError(409,'这段对话仍在生成，请等回复结束后删除。')
             # Keep a content-free fence so delayed submissions from other tabs cannot recreate a deleted room.
             db.execute('INSERT OR IGNORE INTO hub_instant_deleted_rooms VALUES (?,?,?)',(user['id'],room,utc_now()))
@@ -243,15 +256,24 @@ class InstantChat:
         deleted=[row['room'] for row in db.execute('SELECT room FROM hub_instant_deleted_rooms WHERE user_id=? AND room IN ('+
                  ','.join('?' for _ in known)+')',(user['id'],*known))] if known else []
         return dict(rooms=[dict(room=row['room'],title=self.room_title(row['question']),updated_at=row['updated_at'],
-                              turn_count=row['turn_count'],running=bool(row['running'])) for row in rows[:50]],
+                              turn_count=row['turn_count'],running=bool(row['running']),
+                              can_delete=not self.room_executing(db,user['id'],row['room'])) for row in rows[:50]],
                     next_before=rows[49]['last_id'] if len(rows)>50 else None,deleted_rooms=deleted)
 
     def decorate(self, db, user_id, row):
         progress=db.execute('SELECT stage FROM hub_instant_progress WHERE turn_id=?',(row['id'],)).fetchone()
+        stage=progress['stage'] if progress else 'thinking'
+        if row['state']=='running':
+            job=db.execute('''SELECT j.device_id,j.claim,t.touched FROM hub_instant_device_jobs j
+                JOIN hub_instant_turns t ON t.id=j.turn_id WHERE j.turn_id=?''',(row['id'],)).fetchone()
+            if job and job['claim'] is None:
+                stage='queued' if self.device_online(db,job['device_id']) else 'waiting_device'
+            elif job and job['touched']<time.time()-self.settings.server_ai_request_timeout_seconds-30:
+                stage='reconnecting'
         return {**dict(row), 'attachments': [self.attachments.public(item)
                 for item in self.attachments.for_turn(db, user_id, row['id'])],
                 'outputs':[self.attachments.public(item) for item in self.attachments.outputs(db,user_id,row['id'])],
-                'stage':progress['stage'] if progress else 'thinking'}
+                'stage':stage}
 
     def turn(self, repo, user_id, key):
         with repo.connection:
@@ -369,8 +391,8 @@ class InstantChat:
             if not capacity or not image_tools:
                 return None
             row = db.execute("""SELECT t.* FROM hub_instant_device_jobs j JOIN hub_instant_turns t ON t.id=j.turn_id
-                WHERE j.device_id=? AND j.claim IS NULL AND t.state='running' AND t.touched>?
-                ORDER BY t.id LIMIT 1""", (device_id,time.time()-self.settings.server_ai_request_timeout_seconds-30)).fetchone()
+                WHERE j.device_id=? AND j.claim IS NULL AND t.state='running'
+                ORDER BY t.id LIMIT 1""", (device_id,)).fetchone()
             if not row:
                 return None
             user = repo.get_user(row['user_id'])
@@ -414,11 +436,12 @@ class InstantChat:
         db=repo.connection
         with db:
             db.execute('BEGIN IMMEDIATE')
-            row=db.execute("""SELECT j.seq,t.state FROM hub_instant_device_jobs j JOIN hub_instant_turns t
+            row=db.execute("""SELECT j.seq,t.state,t.error FROM hub_instant_device_jobs j JOIN hub_instant_turns t
                 ON j.turn_id=t.id WHERE j.turn_id=? AND j.device_id=? AND j.claim=?""", (turn_id,device_id,claim)).fetchone()
             if not row:
                 raise ChatError(404,'此设备没有这条回执。')
-            if row['seq']>=seq or row['state']!='running':
+            recovered = row['state']=='interrupted' and row['error']==STALE_CONNECTION and state!='running'
+            if row['seq']>=seq or (row['state']!='running' and not recovered):
                 return False
             db.execute('UPDATE hub_instant_device_jobs SET seq=? WHERE turn_id=?',(seq,turn_id))
             db.execute('UPDATE hub_instant_turns SET state=?,answer=?,error=?,touched=? WHERE id=?',

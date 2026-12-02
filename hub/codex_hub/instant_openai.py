@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import time
+from contextlib import asynccontextmanager
 
 import anyio
 import httpx
@@ -64,11 +65,30 @@ def safe_error(status, detail=None):
             }.get(status,'模型服务未完成这次回复，已保留收到的内容；不会自动重新生成。')
 
 
+@asynccontextmanager
+async def _connected_response(client,key,payload):
+    # Retry only failed TCP/TLS establishment, before a response stream exists.
+    # Never retry read timeouts, a closed stream, HTTP errors or an ambiguous POST.
+    for attempt in range(3):
+        stream=client.stream('POST','https://api.openai.com/v1/responses',json=response_payload(payload),
+                             headers={'Authorization':'Bearer '+key})
+        try:
+            response=await stream.__aenter__()
+        except (httpx.ConnectError,httpx.ConnectTimeout):
+            if attempt==2:raise
+            await asyncio.sleep(attempt+1)
+            continue
+        try:
+            yield response
+        finally:
+            await stream.__aexit__(None,None,None)
+        return
+
+
 async def _events(key,payload,timeout,transport,use_system_network):
     async with httpx.AsyncClient(transport=transport,follow_redirects=False,trust_env=use_system_network,
                                  timeout=httpx.Timeout(timeout,connect=15)) as client:
-        async with client.stream('POST','https://api.openai.com/v1/responses',json=response_payload(payload),
-                                 headers={'Authorization':'Bearer '+key}) as response:
+        async with _connected_response(client,key,payload) as response:
             if response.status_code!=200:
                 detail={}
                 try:
@@ -159,6 +179,10 @@ async def response_updates(key,payload,timeout=IMAGE_TIMEOUT,*,transport=None,us
             raise ChatError(502,'连接中断，已保留收到的内容和已完成的图片；不会自动重新生成。')
     except ChatError as exc:
         yield dict(answer=answer,state='error',error=str(exc),stage=stage,images=[])
+    except (httpx.ConnectError,httpx.ConnectTimeout):
+        yield dict(answer=answer,state='interrupted',error='未能连接到模型服务，已尝试恢复连接；本次未建立生成连接，可以稍后重试。',stage=stage,images=[])
+    except (httpx.ReadTimeout,TimeoutError):
+        yield dict(answer=answer,state='interrupted',error='等待模型回复超时，已保留收到的内容和图片；不会自动重复生成。',stage=stage,images=[])
     except (httpx.HTTPError,TimeoutError,ValueError,TypeError,AttributeError):
         yield dict(answer=answer,state='interrupted',error='连接中断，已保留收到的内容和已完成的图片；不会自动重新生成。',stage=stage,images=[])
     finally:

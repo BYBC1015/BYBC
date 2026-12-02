@@ -25,7 +25,7 @@
   let options, choice, effort, loaded = false, revision = 0, pollTimer, pollDelay = 430;
   let loading = false, recoveryTimer, recoveryDelay = 2000, needsLogin = false;
   let current = new Map();
-  const history = byId('history'), roomFiles = new Map();
+  const history = byId('history'), roomFiles = new Map(), submissions = new Map();
   let knownRooms = new Map(), historySerial = 0, historyCursor = null, historyLoading = false;
   let deleteConfirm = '', deleting = '', historyRetry, historyDelay = 2000, polling = null;
   if (input.value) remember();
@@ -151,11 +151,10 @@
     byId('send').disabled = !loaded || !item || sending || !!pending || (!input.value.trim() && !attachments.length)
       || attachments.some(file => file.state !== 'ready');
     byId('attach').disabled = byId('files').disabled = sending || !!pending || attachments.length >= 4;
-    const switching = sending || attachments.some(file => ['uploading','checking'].includes(file.state));
-    byId('new').disabled = byId('history-open').disabled = switching || !validRoom(room);
+    byId('new').disabled = byId('history-open').disabled = !validRoom(room);
   }
   function switchRoom(next, fresh = false, discard = false) {
-    if (!validRoom(next) || (!discard && (!validRoom(room) || sending || attachments.some(file => ['uploading','checking'].includes(file.state))))) return;
+    if (!validRoom(next) || (!discard && !validRoom(room))) return;
     if (next === room) { history.close(); input.focus(); return; }
     if (!discard) remember();
     if (!discard && validRoom(room)) {
@@ -174,7 +173,7 @@
     }
     const saved = memory.rooms[next] || {};
     ++revision; loading = false; loaded = false;
-    if (discard) sending = false;
+    sending = submissions.has(next);
     clearTimeout(pollTimer); clearTimeout(recoveryTimer);
     room = next; pending = saved.pending || null; memory.retry = saved.retry;
     if (!fresh) memory.selection = saved.selection;
@@ -256,8 +255,9 @@
       button.append(title,detail); button.onclick = () => switchRoom(item.room);
       const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'ic-quiet ic-delete';
       remove.textContent = '删除'; remove.setAttribute('aria-label','删除对话：'+item.title);
-      remove.disabled = !!deleting || item.running === true;
-      remove.title = item.running ? '回复结束后可删除' : '删除这段对话';
+      const executing = item.can_delete === false || (item.can_delete === undefined && item.running === true);
+      remove.disabled = !!deleting || executing;
+      remove.title = executing ? '回复结束后可删除' : '删除这段对话';
       remove.onclick = () => { deleteConfirm = item.room; renderRooms(); byId('rooms').querySelector('.ic-delete-confirm')?.focus(); };
       row.append(button,remove);
       if (deleteConfirm === item.room) {
@@ -353,37 +353,45 @@
       card.append(info,remove); return card;
     }));
   }
-  function changedAttachments() { renderAttachments(); controls(); remember(); }
-  async function recoverAttachment(item) {
-    if (!attachments.includes(item)) return;
-    item.state = 'checking'; changedAttachments();
+  const filesIn = target => target === room ? attachments : roomFiles.get(target) || [];
+  function changedAttachments(target = room) {
+    if (target === room) { renderAttachments(); controls(); }
+    else if (memory.rooms[target]) memory.rooms[target].attachments = filesIn(target)
+      .map(({id,name,size,kind,state}) => ({id,name,size,kind,state}));
+    remember();
+  }
+  async function recoverAttachment(item, target = room) {
+    if (!filesIn(target).includes(item)) return;
+    item.state = 'checking'; changedAttachments(target);
     try {
       const data = await api('/attachments/' + encodeURIComponent(item.id));
-      if (!attachments.includes(item)) return;
+      if (!filesIn(target).includes(item)) return;
       Object.assign(item, data.attachment, {state:'ready'});
       item.recoverable = false;
     } catch (error) {
-      if (!attachments.includes(item)) return;
+      if (!filesIn(target).includes(item)) return;
       item.state = 'error';
       item.recoverable = !!error.retryable;
       item.error = error.status === 404 ? (item.file ? '尚未上传成功，请重试。' : '文件未上传成功，请移除后重新选择。') : error.message;
     }
-    changedAttachments();
+    changedAttachments(target);
   }
-  async function upload(item) {
-    if (!attachments.includes(item)) return;
-    item.state = 'uploading'; changedAttachments();
+  async function upload(item, target = room) {
+    if (!filesIn(target).includes(item)) return;
+    item.state = 'uploading'; changedAttachments(target);
     try {
       const data = await api('/attachments/' + encodeURIComponent(item.id), 'POST', item.file);
+      if (!filesIn(target).includes(item)) return;
       Object.assign(item, data.attachment, {state:'ready'});
     } catch (error) {
+      if (!filesIn(target).includes(item)) return;
       if (!error.status || error.status >= 500 || error.status === 408) {
         // Check a possibly lost receipt before offering an explicit retry with the same upload ID.
-        await recoverAttachment(item); return;
+        await recoverAttachment(item,target); return;
       }
       item.state = 'error'; item.error = error.message;
     }
-    changedAttachments();
+    changedAttachments(target);
   }
   function addFiles(files) {
     if (sending || pending) { note(byId('status'), '请等待本次消息发送结束，再添加附件。'); return; }
@@ -547,7 +555,9 @@
       }));
       outputs.hidden = !(turn.outputs || []).length;
     }
-    const stages = {thinking:'正在思考…', generating:'正在生成或修改图片…', saving:'图片已生成，正在保存…', replying:'正在回复…'};
+    const stages = {queued:'已送达，正在排队；可以继续其他对话。', waiting_device:'已送达，等待连接电脑恢复；任务会保留。',
+      reconnecting:'暂未收到新进度，正在等待连接恢复；不会重复生成。',
+      thinking:'正在思考…', generating:'正在生成或修改图片…', saving:'图片已生成，正在保存…', replying:'正在回复…'};
     note(state, turn.error || (turn.state === 'running' ? stages[turn.stage] || '正在回复…' : ''));
     state.classList.toggle('ic-image-working', turn.state === 'running' && ['generating','saving'].includes(turn.stage));
     byId('empty').hidden = true;
@@ -571,12 +581,13 @@
     draw(turn);
     remember();
     controls();
-    pollDelay = ['generating','saving'].includes(turn.stage) ? 1200 : 430;
+    pollDelay = ['waiting_device','reconnecting'].includes(turn.stage) ? 4000
+      : ['generating','saving','queued'].includes(turn.stage) ? 1200 : 430;
     schedule();
   }
   function schedule() {
     clearTimeout(pollTimer);
-    if (isOpen() && !document.hidden && pending && !sending && !needsLogin) pollTimer = setTimeout(poll, pollDelay);
+    if (isOpen() && !document.hidden && pending && !needsLogin) pollTimer = setTimeout(poll, pollDelay);
   }
   async function poll() {
     const target = pending;
@@ -590,6 +601,7 @@
     } catch (error) {
       if (serial !== revision || pending?.request_key !== target.request_key) return;
       if (error.status === 404) {
+        if (submissions.has(room)) { pollDelay = 1000; schedule(); return; }
         // Another device may have deleted the conversation; do not offer to recreate it.
         try {
           const state = await api('/rooms?known='+encodeURIComponent(room));
@@ -612,7 +624,7 @@
     } finally { if (polling === check) polling = null; }
   }
   async function loadChat() {
-    if (loading || sending) return;
+    if (loading) return;
     clearTimeout(recoveryTimer);
     loading = true;
     const serial = ++revision;
@@ -706,31 +718,49 @@
       && JSON.stringify(previous.attachments || []) === JSON.stringify(files)
       ? previous.request_key : id();
     pending = {room, request_key:requestKey, choice, effort:selectedEffort, text, attachments:files};
+    const request = pending, target = room;
+    submissions.set(target,request);
     delete memory.retry;
     sending = true;
-    const serial = revision;
     let reloadAfterSend = false;
     remember();
     controls();
     renderAttachments();
     note(byId('status'), '正在发送…');
+    schedule();
     try {
-      const result = await api('/turns','POST',pending);
-      if (serial !== revision) return;
-      if (input.value.trim() === text) input.value = '';
-      accept(result.turn);
-      feed.scrollTop = feed.scrollHeight;
+      const result = await api('/turns','POST',request);
+      if (room === target) {
+        if (pending?.request_key === requestKey) { accept(result.turn); feed.scrollTop = feed.scrollHeight; }
+      } else {
+        const saved = memory.rooms[target];
+        if (saved?.pending?.request_key === requestKey) {
+          saved.pending = result.turn.state === 'running' ? {room:target,request_key:requestKey} : null;
+          if (saved.draft?.trim() === text) saved.draft = '';
+          saved.attachments = (saved.attachments || []).filter(item => !files.includes(item.id));
+          roomFiles.set(target,filesIn(target).filter(item => {
+            if (!files.includes(item.id)) return true;
+            if (item.preview) URL.revokeObjectURL(item.preview);
+            return false;
+          }));
+          saved.count = Math.max(1,saved.count || 0);
+          saved.title ||= text.slice(0,60) || '图片与文件';
+        }
+      }
     } catch (error) {
-      if (serial !== revision) return;
-      note(byId('status'), error.message + (error.retryable ? ' 正在核对是否送达，不会重复提交。' : ''));
+      if (room === target && pending?.request_key === requestKey) note(byId('status'), error.message + (error.retryable ? ' 正在核对是否送达，不会重复提交。' : ''));
       // On ambiguous failures only look up the receipt. Never replay a paid request in the background.
       if (error.status && error.status < 500 && !error.retryable) {
-        pending = null;
-        if (error.status === 410) { forgetRoom(room); return; }
+        if (room === target && pending?.request_key === requestKey) pending = null;
+        const saved = memory.rooms[target];
+        if (saved?.pending?.request_key === requestKey) saved.pending = null;
+        if (error.status === 410) { forgetRoom(target); return; }
         if (error.status === 409) reloadAfterSend = true;
       }
     } finally {
-      if (serial === revision) {
+      if (submissions.get(target) === request) submissions.delete(target);
+      remember();
+      if (room === target) {
         sending = false; remember(); controls(); renderAttachments();
         if (reloadAfterSend) loadChat(); else schedule();
       }
