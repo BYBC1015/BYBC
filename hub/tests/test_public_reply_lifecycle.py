@@ -50,7 +50,7 @@ def test_started_without_first_packet_is_visible_without_inventing_progress(repo
 
 
 @pytest.mark.parametrize('has_report',[False,True])
-def test_uncertain_execution_retains_last_evidence_but_rejects_more_text(repo, lease_task, has_report):
+def test_uncertain_execution_requires_matching_reconnect_before_accepting_more_text(repo, lease_task, has_report):
     d=lease_task;now=[1000.0];store=ExecutionStore(repo,clock=lambda:now[0],lease_seconds=30)
     run=start(store,d)
     if has_report:_publish(store,d,run,1,'已整理第一部分')
@@ -63,7 +63,15 @@ def test_uncertain_execution_retains_last_evidence_but_rejects_more_text(repo, l
     assert row['assistant_text']==('已整理第一部分' if has_report else '')
     assert row['last_kind']==('assistant' if has_report else '')
     with pytest.raises(ExecutionConflict):_publish(store,d,run,2,'已整理第一部分，迟到内容')
-    with pytest.raises(ExecutionConflict):store.renew(d['task']['id'],d['device']['id'],run['generation'],run['run_key'])
+    with pytest.raises(ExecutionConflict):store.renew(d['task']['id'],d['device']['id'],run['generation'],'foreign-run-key')
+    renewed=store.renew(d['task']['id'],d['device']['id'],run['generation'],run['run_key'])['execution']
+    assert renewed['state']=='running' and renewed['generation']==run['generation']
+    resumed=progress.active_progress(repo.connection,d['project']['id'],clock=lambda:now[0])[0]
+    assert resumed['execution_contact_valid'] and resumed['assistant_text']==row['assistant_text']
+    assert resumed['updated_at']==row['updated_at'] and resumed['sequence']==row['sequence']
+    updated=row['assistant_text']+'原执行重连后的真实进展'
+    _publish(store,d,run,2,updated)
+    assert progress.active_progress(repo.connection,d['project']['id'],clock=lambda:now[0])[0]['assistant_text']==updated
     # The original receipt remains authoritative and removes the static draft.
     store.complete(d['task']['id'],d['device']['id'],run['generation'],run['run_key'],**RESULT)
     assert not progress.active_progress(repo.connection,d['project']['id'],clock=lambda:now[0],include_expired=True)

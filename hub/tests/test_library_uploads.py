@@ -70,7 +70,7 @@ def test_concurrent_same_key_upload_is_one_record(client, repo, settings, librar
     project, csrf = library
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _:upload(client,csrf), range(2)))
-    assert [r.status_code for r in results] == [201,201]
+    assert [r.status_code for r in results] == [201,201], [(r.status_code,r.text[:500]) for r in results]
     assert results[0].json()['attachment']['id'] == results[1].json()['attachment']['id']
     assert len(repo.list_attachments(project['id'])) == len(physical(settings)) == 1
 

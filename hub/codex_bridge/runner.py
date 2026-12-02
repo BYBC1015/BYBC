@@ -677,7 +677,7 @@ class BridgeRunner:
                     completion=self._read_agent_completion(receipt,current)
                     acknowledge=getattr(self.client,'acknowledge_task_stopped',None)
                     if task.get('status') in {'done','cancelled'} and callable(acknowledge):
-                        if receipt.get('stage')=='agent_result' or completion:
+                        if self._agent_exit_confirmed(receipt) or completion:
                             acknowledge(slug,task_id,current)
                         elif current.get('state') in {'running','uncertain'}:
                             # A cancellation isn't proof the external process exited.
@@ -691,7 +691,7 @@ class BridgeRunner:
                     receipt['stage'] = 'agent_prepared'
                     self._save_state()
                     continue
-                if receipt.get('stage') != 'agent_result':
+                if receipt.get('stage') != 'agent_result' or not self._agent_exit_confirmed(receipt):
                     completion = self._read_agent_completion(receipt, current)
                     if completion:
                         recovered = CodexExecResult(ok=completion['ok'], command=[],
@@ -700,6 +700,7 @@ class BridgeRunner:
                             output_path=Path(completion.get('output_path') or receipt['completion_path']),
                             token_usage=normalize_token_usage(completion.get('token_usage')),
                             provider_rejection=completion.get('provider_rejection'))
+                        recovered.execution_stopped = completion.get('execution_stopped')
                         self._save_agent_result(slug, task_id, recovered)
                     else:
                         result.pending_tasks.append(task_id)
@@ -738,11 +739,65 @@ class BridgeRunner:
         finally:
             dispatcher.close()
 
+    def _accept_explicit_reopen(self, task: dict, result: ProcessResult) -> bool:
+        """A fresh user reopen can advance a confirmed terminal execution, never an unknown one."""
+        if task.get('status')!='open':
+            return False
+        slug,task_id=str(task['project_slug']),int(task['id'])
+        try:
+            remote=self.client.reconcile_task_execution(slug,task_id)
+            if not isinstance(remote, dict):
+                return False
+            current,actual=remote.get('execution') or {},remote.get('task') or {}
+            if not isinstance(current, dict) or not isinstance(actual, dict):
+                return False
+            version=actual.get('status_version');previous_version=current.get('task_version')
+            if (actual.get('id')!=task_id or actual.get('status')!='open'
+                    or type(version) is not int or type(previous_version) is not int
+                    or version!=task.get('status_version') or version<=previous_version
+                    or current.get('state') not in {'completed','stopped'}):
+                return False
+            receipt=self.state.get_task_delivery(slug,task_id)
+            if receipt:
+                if receipt.get('run_key') and receipt['run_key']!=current.get('run_key'):
+                    return False
+                # Retain the original record before clearing the active index.
+                # Completion files and project-session receipts remain in place.
+                root=self.config.state_path.with_suffix('.agent-history')
+                root.mkdir(parents=True,exist_ok=True)
+                identity=hashlib.sha256(str(current.get('run_key','')).encode()).hexdigest()[:20]
+                path=root/f'{task_id}-{identity}-v{version}.json'
+                raw=json.dumps({'reopened_status_version':version,'receipt':receipt},ensure_ascii=False,
+                               sort_keys=True,indent=2).encode('utf-8')
+                if path.exists():
+                    if path.read_bytes()!=raw:
+                        return False
+                else:
+                    temporary=root/('.'+uuid.uuid4().hex+'.tmp')
+                    try:
+                        with temporary.open('xb') as stream:
+                            stream.write(raw);stream.flush();os.fsync(stream.fileno())
+                        os.replace(temporary,path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+            self.state.remove_task_delivery(slug,task_id)
+            self.state.seen_task_ids.discard(str(task_id))
+            self._save_state()
+            result.messages.append(f'任务 #{task_id}：已核对上轮执行结束，接续重新安排的工作。')
+            return True
+        except (HubClientError,OSError,ValueError,TypeError,KeyError):
+            if task_id not in result.pending_tasks:
+                result.pending_tasks.append(task_id)
+            result.messages.append(f'任务 #{task_id}：正在核对重新安排，旧执行回执已保留。')
+            return False
+
     def _process_leased_agent_task(self, task: dict, device_label: str, result: ProcessResult) -> None:
         slug, task_id = str(task['project_slug']), int(task['id'])
-        if str(task_id) in self.state.seen_task_ids:
-            return
         receipt = self.state.get_task_delivery(slug, task_id)
+        if str(task_id) in self.state.seen_task_ids or (receipt or {}).get('stage')=='agent_result_rejected':
+            if not self._accept_explicit_reopen(task,result):
+                return
+            receipt = None
         if receipt is not None and 'artifact_delivery' not in receipt:
             # A new delivery preference must not expand an already-started task.
             receipt['artifact_delivery'] = None
@@ -875,6 +930,7 @@ class BridgeRunner:
                           '执行前核对最新要求或附件失败，未启动工作进程。')
                 exec_result=CodexExecResult(ok=False,command=[],returncode=None,stdout='',stderr='',
                     last_message=detail,output_path=prompt_path,error=detail)
+                exec_result.execution_stopped = True  # The executor was never invoked.
             else:
                 if progress:
                     progress('status', '正在启动执行')
@@ -1012,6 +1068,14 @@ class BridgeRunner:
             'Bridge会上传合规文件并展示预览与下载；有文件未交付时说明具体原因，不要只报目录或称本地路径已可在网页打开。\n'
         )
 
+    @staticmethod
+    def _agent_exit_confirmed(receipt: dict) -> bool:
+        proof = receipt.get('execution_stopped')
+        code = receipt.get('returncode')
+        if receipt.get('ok') is True and (type(code) is not int or code != 0):
+            return False
+        return proof is True or (proof is None and type(code) is int)
+
     def _save_agent_result(self, project_slug: str, task_id: int, execution: CodexExecResult) -> None:
         from .provider_health import normalize_rejection
         rejection = normalize_rejection(execution.provider_rejection)
@@ -1032,8 +1096,13 @@ class BridgeRunner:
                                                detail="执行已结束，正在回传结果与经验。")
         receipt.update({"result_summary": summary[:MAX_HUB_RESULT_CHARS], "reflection": reflection,
                         "ok": execution.ok, "output_path": str(execution.output_path),
+                        "returncode": execution.returncode,
+                        "execution_stopped": getattr(execution, 'execution_stopped', None),
                         "result_status": "blocked" if not execution.ok or reflection.get("outcome") == "blocked" else "review",
                         "entry_attempted": False, "reflection_complete": complete})
+        if receipt.get('execution') and not self._agent_exit_confirmed(receipt):
+            receipt.update(stage='agent_exit_unconfirmed',
+                           detail='本轮执行已返回，但进程退出状态尚未确认；正在核对原执行，不会重复启动。')
         usage = normalize_token_usage(execution.token_usage)
         if usage is not None:receipt['token_usage'] = usage
         if rejection is not None:
@@ -1044,6 +1113,12 @@ class BridgeRunner:
 
     def _publish_agent_result(self, project_slug: str, task_id: int, result: ProcessResult, *, progress=None) -> None:
         receipt = self.state.get_task_delivery(project_slug, task_id)
+        if receipt and receipt.get('execution') and not self._agent_exit_confirmed(receipt):
+            if task_id not in result.pending_tasks:
+                result.pending_tasks.append(task_id)
+            if progress:
+                progress('status', '执行退出状态尚待核对，已保留结果；不会重复启动工作。')
+            return
         if not receipt or receipt.get("stage") != "agent_result":
             return
         summary = str(receipt.get("result_summary") or "")

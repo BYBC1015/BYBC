@@ -26,6 +26,9 @@
   let loading = false, recoveryTimer, recoveryDelay = 2000, needsLogin = false;
   let current = new Map();
   const history = byId('history'), roomFiles = new Map(), submissions = new Map();
+  const attachmentOperations = new WeakMap();
+  const lateReceipts = new Map(), lateReceiptDelay = 15000, lateReceiptLimit = 20;
+  let lateTimer, lateFlight;
   let knownRooms = new Map(), historySerial = 0, historyCursor = null, historyLoading = false;
   let deleteConfirm = '', deleting = '', historyRetry, historyDelay = 2000, polling = null;
   if (input.value) remember();
@@ -86,7 +89,7 @@
     element.textContent = message || '';
     element.hidden = !message;
   }
-  async function api(path, method = 'GET', data, refresh = true, attempt = 0) {
+  async function api(path, method = 'GET', data, refresh = true, attempt = 0, signal) {
     const init = {method, credentials:'same-origin', cache:'no-store', headers:{Accept:'application/json'}};
     if (data) {
       init.headers['X-CSRF-Token'] = chat.dataset.csrf;
@@ -100,6 +103,9 @@
       }
     }
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, {once:true});
+    if (signal?.aborted) abort();
     const timeout = setTimeout(() => controller.abort(), data instanceof File ? 180000 : method === 'GET' ? 25000 : 45000);
     try {
       const response = await fetch(chat.dataset.api + path, {...init, redirect:'error', signal:controller.signal});
@@ -128,7 +134,7 @@
       }
       if (error.status) throw Object.assign(error,{retryable});
       throw Object.assign(new Error(controller.signal.aborted ? '连接较慢，读取结果超时。' : '暂时无法连接 Hub。'),{retryable:true});
-    } finally { clearTimeout(timeout); }
+    } finally { clearTimeout(timeout); signal?.removeEventListener('abort', abort); }
   }
   function choiceLabel(item) {
     const status = !item.ready ? '（待配置）' : item.via_device && !item.device_online ? '（电脑离线）' : '';
@@ -172,6 +178,7 @@
       roomFiles.set(room, attachments);
     }
     const saved = memory.rooms[next] || {};
+    stopLateReceipts();
     ++revision; loading = false; loaded = false;
     sending = submissions.has(next);
     clearTimeout(pollTimer); clearTimeout(recoveryTimer);
@@ -191,6 +198,7 @@
   }
   function forgetRoom(key, broadcast = false) {
     if (!validRoom(key)) return;
+    for (const [request, receipt] of lateReceipts) if (receipt.room === key) lateReceipts.delete(request);
     const files = key === room ? attachments : roomFiles.get(key) || [];
     for (const item of files) if (item.preview) URL.revokeObjectURL(item.preview);
     delete memory.rooms[key]; roomFiles.delete(key); knownRooms.delete(key);
@@ -362,14 +370,15 @@
   }
   async function recoverAttachment(item, target = room) {
     if (!filesIn(target).includes(item)) return;
+    const operation = {}; attachmentOperations.set(item, operation);
     item.state = 'checking'; changedAttachments(target);
     try {
       const data = await api('/attachments/' + encodeURIComponent(item.id));
-      if (!filesIn(target).includes(item)) return;
+      if (!filesIn(target).includes(item) || attachmentOperations.get(item) !== operation) return;
       Object.assign(item, data.attachment, {state:'ready'});
       item.recoverable = false;
     } catch (error) {
-      if (!filesIn(target).includes(item)) return;
+      if (!filesIn(target).includes(item) || attachmentOperations.get(item) !== operation) return;
       item.state = 'error';
       item.recoverable = !!error.retryable;
       item.error = error.status === 404 ? (item.file ? '尚未上传成功，请重试。' : '文件未上传成功，请移除后重新选择。') : error.message;
@@ -378,13 +387,14 @@
   }
   async function upload(item, target = room) {
     if (!filesIn(target).includes(item)) return;
+    const operation = {}; attachmentOperations.set(item, operation);
     item.state = 'uploading'; changedAttachments(target);
     try {
       const data = await api('/attachments/' + encodeURIComponent(item.id), 'POST', item.file);
-      if (!filesIn(target).includes(item)) return;
+      if (!filesIn(target).includes(item) || attachmentOperations.get(item) !== operation) return;
       Object.assign(item, data.attachment, {state:'ready'});
     } catch (error) {
-      if (!filesIn(target).includes(item)) return;
+      if (!filesIn(target).includes(item) || attachmentOperations.get(item) !== operation) return;
       if (!error.status || error.status >= 500 || error.status === 408) {
         // Check a possibly lost receipt before offering an explicit retry with the same upload ID.
         await recoverAttachment(item,target); return;
@@ -424,7 +434,11 @@
   function applyOptions(data, useDefault = false) {
     options = data;
     const preset = data.default_choice + '/' + data.default_effort;
-    if (useDefault || memory.preset !== preset) delete memory.selection;
+    if (useDefault || memory.preset !== preset) {
+      delete memory.selection;
+      // A changed preset applies equally when returning to a cached conversation.
+      for (const saved of Object.values(memory.rooms)) if (saved && typeof saved === 'object') delete saved.selection;
+    }
     memory.preset = preset;
     const selected = memory.selection || {};
     choice = data.choices.some(item => item.id === selected.choice) ? selected.choice : data.default_choice;
@@ -562,6 +576,51 @@
     state.classList.toggle('ic-image-working', turn.state === 'running' && ['generating','saving'].includes(turn.stage));
     byId('empty').hidden = true;
     if (atBottom || follow) feed.scrollTop = feed.scrollHeight;
+    trackLateReceipt(turn);
+  }
+  function stopLateReceipts() {
+    clearTimeout(lateTimer); lateTimer = null;
+    lateFlight?.controller.abort(); lateFlight = null;
+  }
+  function trackLateReceipt(turn) {
+    const until = turn.late_receipt_until;
+    if (turn.room === room && turn.state === 'interrupted' && Number.isFinite(until) && until > Date.now()) {
+      const existing = lateReceipts.get(turn.request_key);
+      if (existing) existing.until = Math.min(existing.until, until);
+      else lateReceipts.set(turn.request_key, {room, key:turn.request_key, until:Math.min(until,Date.now()+600000), attempts:0, checked:0});
+    } else lateReceipts.delete(turn.request_key);
+    scheduleLateReceipts();
+  }
+  function lateCandidates() {
+    for (const [key, item] of lateReceipts) if (item.until <= Date.now()) lateReceipts.delete(key);
+    return Array.from(lateReceipts.values()).filter(item => item.room === room && item.until > Date.now()
+      && item.attempts < lateReceiptLimit).sort((a,b) => a.checked-b.checked);
+  }
+  function scheduleLateReceipts() {
+    if (lateTimer || lateFlight || loading || !loaded || !isOpen() || document.hidden || needsLogin || navigator.onLine === false) return;
+    if (lateCandidates().length) lateTimer = setTimeout(() => { lateTimer = null; checkLateReceipt(); }, lateReceiptDelay);
+  }
+  async function checkLateReceipt() {
+    if (lateFlight || loading || !loaded || !isOpen() || document.hidden || needsLogin || navigator.onLine === false) return;
+    const target = lateCandidates()[0];
+    if (!target) return;
+    const check = {controller:new AbortController(), serial:revision}; lateFlight = check;
+    target.attempts++; target.checked = Date.now();
+    const deadline = setTimeout(() => check.controller.abort(), Math.min(25000,target.until-Date.now()));
+    try {
+      // One read per interval across this room. Disable api's immediate read retry;
+      // only a future bounded check may retry a lost receipt, never a model POST.
+      const data = await api('/turns/'+encodeURIComponent(target.key),'GET',undefined,true,1,check.controller.signal);
+      if (lateFlight !== check || revision !== check.serial || room !== target.room || document.hidden || !isOpen()
+          || check.controller.signal.aborted || lateReceipts.get(target.key) !== target) return;
+      if (data.turn.room === target.room && data.turn.request_key === target.key) draw(data.turn);
+      // Do not call accept(): an older result must never clear a new pending turn or draft.
+    } catch (error) {
+      if (lateFlight === check && error.status && !error.retryable) lateReceipts.delete(target.key);
+    } finally {
+      clearTimeout(deadline);
+      if (lateFlight === check) { lateFlight = null; scheduleLateReceipts(); }
+    }
   }
   function accept(turn) {
     if (turn.room !== room) return;
@@ -625,6 +684,7 @@
   }
   async function loadChat() {
     if (loading) return;
+    stopLateReceipts();
     clearTimeout(recoveryTimer);
     loading = true;
     const serial = ++revision;
@@ -660,7 +720,7 @@
         recoveryTimer = setTimeout(loadChat, recoveryDelay);
         recoveryDelay = Math.min(recoveryDelay * 2, 30000);
       }
-    } finally { if (serial === revision) loading = false; }
+    } finally { if (serial === revision) { loading = false; scheduleLateReceipts(); } }
   }
   document.querySelectorAll('[data-ic-open]').forEach(button => button.addEventListener('click', event => {
     event.preventDefault();
@@ -671,12 +731,13 @@
     loadChat();
   }));
   byId('close')?.addEventListener('click', () => chat.close());
-  chat.addEventListener('close', () => { closePicker(); clearTimeout(pollTimer); clearTimeout(recoveryTimer); remember(); });
+  chat.addEventListener('close', () => { closePicker(); clearTimeout(pollTimer); clearTimeout(recoveryTimer); stopLateReceipts(); remember(); });
   byId('recover').addEventListener('click', loadChat);
   function reconnect() {
-    if (document.hidden || !isOpen()) { clearTimeout(pollTimer); clearTimeout(recoveryTimer); return; }
-    if (!loaded && !needsLogin) loadChat();
-    else schedule();
+    if (document.hidden || !isOpen()) { clearTimeout(pollTimer); clearTimeout(recoveryTimer); stopLateReceipts(); return; }
+    // Another device may have sent/deleted a turn, or a delayed terminal receipt may
+    // have replaced an interrupted result while this page was hidden. Read only.
+    if (!needsLogin) loadChat();
   }
   document.addEventListener('visibilitychange', reconnect);
   window.addEventListener('online', () => {
@@ -685,11 +746,11 @@
     if (history.open && !deleting) loadRooms();
   });
   window.addEventListener('offline', () => {
-    loaded = false; clearTimeout(pollTimer); clearTimeout(recoveryTimer); controls();
+    loaded = false; clearTimeout(pollTimer); clearTimeout(recoveryTimer); stopLateReceipts(); controls();
     note(byId('status'), '网络已断开，可以继续写草稿。');
     if (isOpen() && !document.hidden && !needsLogin) recoveryTimer = setTimeout(reconnect, 4000);
   });
-  window.addEventListener('pagehide', () => { if (isOpen()) remember(); });
+  window.addEventListener('pagehide', () => { stopLateReceipts(); if (isOpen()) remember(); });
   window.addEventListener('pageshow', event => { if (event.persisted && isOpen()) loadChat(); });
   input.addEventListener('input', () => { editedSinceOpen = true; controls(); remember(); });
   input.addEventListener('keydown', event => {

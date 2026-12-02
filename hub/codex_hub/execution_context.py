@@ -96,6 +96,8 @@ def terms(value: str) -> set[str]:
 
 def select_experiences(records: list[dict], query: str, *, limit: int = 4, budget: int = 6000) -> list[dict]:
     """Keep source/revision/verification and relevant excerpts, never alter storage."""
+    if limit <= 0 or budget <= 0:
+        return []
     query_terms = terms(query)
     ranked = []
     for record in records:
@@ -103,8 +105,22 @@ def select_experiences(records: list[dict], query: str, *, limit: int = 4, budge
         hits = sum(term in content for term in query_terms)
         if hits:
             ranked.append((hits, record.get('verification') == 'accepted', record.get('id', 0), record))
-    selected = []
-    for _, _, _, record in sorted(ranked, key=lambda item: item[:3], reverse=True):
+    ordered = sorted(ranked, key=lambda item: item[:3], reverse=True)
+    accepted = next((entry for entry in ordered if entry[1]), None)
+    if accepted:
+        # Reserve room for the strongest relevant accepted outcome. Keyword
+        # density in tentative observations must not displace all evidence.
+        ordered = [accepted] + [entry for entry in ordered if entry is not accepted]
+    selected, seen, tentative = [], set(), 0
+    for _, verified, _, record in ordered:
+        if accepted and not verified and tentative >= 2:
+            continue
+        # Repeated tasks retain individual evidence in storage, but identical
+        # lessons should not crowd distinct lessons out of the prompt budget.
+        signature = tuple(' '.join(str(record.get(key) or '').split()).casefold()
+                          for key in ('outcome','summary','worked','failed','next_time'))
+        if signature in seen:
+            continue
         item = {k: record.get(k) for k in ('id', 'agent_id', 'task_id', 'revision', 'verification', 'outcome')}
         excerpted = False
         for key, cap in [('summary', 600), ('worked', 700), ('failed', 700), ('next_time', 800)]:
@@ -116,7 +132,9 @@ def select_experiences(records: list[dict], query: str, *, limit: int = 4, budge
         size = len(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
         if size <= budget:
             selected.append(item)
+            seen.add(signature)
             budget -= size
+            tentative += not verified
         if len(selected) >= limit:
             break
     return selected

@@ -9,6 +9,7 @@ import time
 from .agents import now
 
 SUMMARY_STAGE = 'delivery_summary'
+DIAGNOSIS_STAGE = 'blocked_diagnosis'
 MAX_BATCH_EVENTS = 8
 
 
@@ -32,10 +33,17 @@ def initialize_completion_followups(db):
         source_task_id INTEGER NOT NULL REFERENCES tasks(id), generation INTEGER NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL,
         PRIMARY KEY(source_task_id,generation));
+      CREATE TABLE IF NOT EXISTS hub_blocked_diagnostics (
+        root_task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
+        source_task_id INTEGER NOT NULL REFERENCES tasks(id),
+        controller_task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
+        created_at TEXT NOT NULL);
     ''')
     columns={row['name'] for row in db.execute('PRAGMA table_info(hub_completion_events)')}
     if 'notice_entry_id' not in columns:
         db.execute('ALTER TABLE hub_completion_events ADD COLUMN notice_entry_id INTEGER REFERENCES entries(id)')
+    from .controller_followups import initialize_controller_responses
+    initialize_controller_responses(db)
     db.commit()
 
 
@@ -57,6 +65,11 @@ def _payload(db, task, execution):
     result=db.execute('SELECT body_markdown FROM entries WHERE id=? AND deleted_at IS NULL',
                       (execution['result_entry_id'],)).fetchone()
     if not result:return None
+    result_text = result['body_markdown']
+    result_excerpted = len(result_text) > 1200
+    if result_excerpted:
+        marker = '\n[结果已节选；完整正文见 result_entry_id，不能据此确认全部交付]\n'
+        result_text = result_text[:1200 - 600 - len(marker)] + marker + result_text[-600:]
     artifacts=[dict(row) for row in db.execute('''SELECT a.id,a.original_filename,a.byte_size
         FROM hub_task_artifacts ar JOIN attachments a ON a.id=ar.attachment_id
         WHERE ar.task_id=? AND ar.generation=? AND a.entry_id=? ORDER BY a.id''',
@@ -69,7 +82,7 @@ def _payload(db, task, execution):
         'executor':agent['name'],'status':task['status'],
         'acceptance_requirements':_bounded_requirements(task.get('description','')),
         'requirements_excerpted':len(task.get('description',''))>4000,
-        'result':result['body_markdown'][:1200],
+        'result':result_text,'result_excerpted':result_excerpted,
         'reported_limitations':experience['failed'][:600] if experience else '',
         'suggested_next_step':experience['next_time'][:400] if experience else '',
         'artifacts':artifacts,'task_link':f"../tasks/{task['id']}"}
@@ -80,14 +93,15 @@ def summary_events(db, task_id):
         FROM hub_completion_batch_events WHERE controller_task_id=? ORDER BY event_id''',(task_id,))]
 
 
-def _notice(events, *, queued=True):
+def _notice(events, *, queued=True, diagnosis=False):
     lines=['**执行结果已收到**']
     for item in events:
         status=('报告仍有阻碍，未按完成处理' if item['status']=='blocked' else
                 '任务已标记完成' if item['status']=='done' else '提交了本轮结果，等待复核，尚未验收')
         files=f"已发布 {len(item['artifacts'])} 个成果文件" if item['artifacts'] else '当前收到文字结果，暂无已发布成果文件'
         lines.append(f"- {item['executor']}：[任务 #{item['source_task_id']}]({item['task_link']}){status}；{files}。")
-    lines.append('总控汇总已排队，将说明已交付内容、未完成项、需要补充的信息和下一步。' if queued is True else
+    lines.append('总控已接手诊断阻塞，将先核对原因与执行状态，再处理已有授权范围内可解决的问题。' if queued is True and diagnosis else
+                 '总控汇总已排队，将说明已交付内容、未完成项、需要补充的信息和下一步。' if queued is True else
                  '本轮结果已保存，可进入任务查看交付与未完成项；总控执行连接当前未配置。' if queued is False else
                  '以上是本轮执行记录；后续进展以本对话和任务当前状态为准。')
     return '\n\n'.join(lines)
@@ -96,13 +110,16 @@ def _notice(events, *, queued=True):
 def _refresh_notice(db, notice_id):
     # Ten late files update one visible receipt instead of creating ten messages.
     rows=db.execute('''SELECT DISTINCT e.id,e.payload_json FROM hub_completion_events e
-        JOIN hub_completion_batch_events i ON i.event_id=e.id
-        JOIN hub_completion_batches b ON b.controller_task_id=i.controller_task_id
-        WHERE b.notice_entry_id=? ORDER BY e.id''',(notice_id,)).fetchall()
+        LEFT JOIN hub_completion_batch_events i ON i.event_id=e.id
+        LEFT JOIN hub_completion_batches b ON b.controller_task_id=i.controller_task_id
+        WHERE b.notice_entry_id=? OR e.notice_entry_id=? ORDER BY e.id''',(notice_id,notice_id)).fetchall()
     pending=db.execute('''SELECT 1 FROM hub_completion_batches b JOIN tasks t ON t.id=b.controller_task_id
         WHERE b.notice_entry_id=? AND t.status IN ('open','claimed','in_progress') LIMIT 1''',(notice_id,)).fetchone()
+    diagnosis=db.execute('''SELECT 1 FROM hub_completion_batches b JOIN tasks t ON t.id=b.controller_task_id
+        WHERE b.notice_entry_id=? AND t.work_stage=? LIMIT 1''',(notice_id,DIAGNOSIS_STAGE)).fetchone()
     db.execute('UPDATE entries SET body_markdown=?,updated_at=? WHERE id=?',
-               (_notice([json.loads(row['payload_json']) for row in rows],queued=True if pending else None),now(),notice_id))
+               (_notice([json.loads(row['payload_json']) for row in rows],queued=True if pending else None,
+                        diagnosis=bool(diagnosis)),now(),notice_id))
 
 
 def safely_queue_completion_followup(repo, task_id):
@@ -176,7 +193,7 @@ def queue_completion_followup(repo, task_id):
     if not task or not task.get('conversation_id') or not task.get('assigned_agent_id'):return None
     agent=db.execute('SELECT kind FROM hub_agents WHERE id=?',(task['assigned_agent_id'],)).fetchone()
     execution=latest_execution(db,task_id)
-    if agent and agent['kind']=='controller' and task.get('work_stage')==SUMMARY_STAGE:
+    if agent and agent['kind']=='controller' and task.get('work_stage') in {SUMMARY_STAGE,DIAGNOSIS_STAGE,'message_response'}:
         batch=db.execute('SELECT notice_entry_id FROM hub_completion_batches WHERE controller_task_id=?',(task_id,)).fetchone()
         if batch and batch['notice_entry_id']:_refresh_notice(db,batch['notice_entry_id'])
         return task_id
@@ -231,8 +248,16 @@ def queue_completion_followup(repo, task_id):
         return None
     if not previous_notice and fallback_notice:
         previous_notice={'notice_entry_id':fallback_notice,'controller_task_id':None}
+    if task['status']=='blocked':
+        from .task_resubmissions import blocked_recovery_snapshot
+        recovery=blocked_recovery_snapshot(repo,task_id)
+        prior=db.execute('SELECT * FROM hub_blocked_diagnostics WHERE root_task_id=?',
+                         (recovery.get('root_task_id'),)).fetchone()
+        if prior or recovery['eligible']:
+            return _queue_blocked_diagnosis(repo,task,controller,recovery,prior,event_id,revision,encoded,previous_notice)
     batch=db.execute('''SELECT b.* FROM hub_completion_batches b JOIN tasks t ON t.id=b.controller_task_id
         WHERE b.conversation_id=? AND t.assigned_agent_id=? AND t.status='open'
+        AND t.work_stage='delivery_summary'
         AND NOT EXISTS(SELECT 1 FROM hub_task_executions e WHERE e.task_id=t.id)
         AND ((SELECT COUNT(*) FROM hub_completion_batch_events i WHERE i.controller_task_id=t.id)<?
           OR EXISTS(SELECT 1 FROM hub_completion_batch_events i WHERE i.controller_task_id=t.id AND i.event_id=?))
@@ -265,6 +290,90 @@ def queue_completion_followup(repo, task_id):
             metadata_json=json.dumps({'completion_notice':True,'source_task_id':task_id}),execution_fenced=True)
         db.execute('UPDATE hub_completion_batches SET notice_entry_id=? WHERE controller_task_id=?',(entry['id'],summary_id))
     return summary_id
+
+
+def _queue_blocked_diagnosis(repo,task,controller,recovery,prior,event_id,revision,encoded,previous_notice):
+    db=repo.connection
+    if prior:
+        diagnosis_id=prior['controller_task_id']
+        notice=db.execute('SELECT notice_entry_id FROM hub_completion_batches WHERE controller_task_id=?',
+                          (diagnosis_id,)).fetchone()
+        # A late file or a blocked continuation never starts another diagnostic
+        # model turn. Preserve any already prepared/running prompt snapshot.
+        if (task['id']==prior['source_task_id'] and not db.execute(
+                'SELECT 1 FROM hub_task_executions WHERE task_id=?',(diagnosis_id,)).fetchone()
+                and repo.get_task(diagnosis_id)['status']=='open'):
+            db.execute('''UPDATE hub_completion_batch_events SET event_revision=?,payload_json=?
+                WHERE controller_task_id=? AND event_id=?''',(revision,encoded,diagnosis_id,event_id))
+        if notice and notice['notice_entry_id']:
+            db.execute('UPDATE hub_completion_events SET notice_entry_id=? WHERE id=?',(notice['notice_entry_id'],event_id))
+            _refresh_notice(db,notice['notice_entry_id'])
+        return diagnosis_id
+    diagnosis=repo.create_task(task['project_id'],'诊断阻塞：'+task['title'][:185],
+        '核对本轮阻塞原因与已有证据，在原授权范围内解决。不得重放未知副作用，不得越过退出证明。',
+        assigned_agent_id=controller['id'],priority='normal',commit=False)
+    diagnosis_id=diagnosis['id']
+    db.execute('''UPDATE tasks SET conversation_id=?,execution_route='chat',controller_read_only=0,
+        work_stage=?,route_engine='blocked_diagnosis',route_reason='已确认退出的阻塞交由总控诊断' WHERE id=?''',
+        (task['conversation_id'],DIAGNOSIS_STAGE,diagnosis_id))
+    db.execute('INSERT OR IGNORE INTO hub_conversation_agents VALUES (?,?)',(task['conversation_id'],controller['id']))
+    notice_id=previous_notice['notice_entry_id'] if previous_notice else None
+    if not notice_id:
+        notice=repo.create_entry(task['project_id'],controller['name'],'message',_notice([json.loads(encoded)],diagnosis=True),
+            author_device_id=controller['device_id'],task_id=diagnosis_id,commit=False,execution_fenced=True,
+            metadata_json=json.dumps({'completion_notice':True,'blocked_diagnosis':True,'source_task_id':task['id']}))
+        notice_id=notice['id']
+    db.execute('INSERT INTO hub_completion_batches VALUES (?,?,?,?)',(diagnosis_id,task['conversation_id'],notice_id,now()))
+    db.execute('INSERT INTO hub_completion_batch_events VALUES (?,?,?,?)',(diagnosis_id,event_id,revision,encoded))
+    db.execute('INSERT INTO hub_blocked_diagnostics VALUES (?,?,?,?)',
+               (recovery['root_task_id'],task['id'],diagnosis_id,now()))
+    db.execute('UPDATE hub_completion_events SET notice_entry_id=? WHERE id=?',(notice_id,event_id))
+    _refresh_notice(db,notice_id)
+    return diagnosis_id
+
+
+def blocked_diagnosis_prompt(db,task,agent):
+    from .repository import Repository
+    from .task_resubmissions import blocked_recovery_snapshot
+    from .controller_followups import read_only_context
+    events=summary_events(db,task['id'])
+    recovery=[blocked_recovery_snapshot(Repository(db),event['source_task_id']) for event in events]
+    context=read_only_context(db,task,agent)
+    return ('你是本项目总控 '+agent['name']+'，本轮接手阻塞诊断和已有授权范围内的解决工作。'
+        '先查真实任务、完整结果和已有资料，明确原因、能安全实施的修复及验证方法；不要把阻塞直接退给用户，不发送邮件。'
+        '这是一次有界诊断，同一原任务修订链最多自动触发一次；只处理 events 对应工作，不扩展任务范围。'
+        '退出已确认仅证明进程停止，不证明外部副作用没有发生。先核对提交身份、已有结果与回执，再决定恢复路径；'
+        '不得自动重放付费提交、发布、发送消息或其他结果未知的操作。running/uncertain/版本变化或已有后继工作时先核对，不能重做。'
+        '若证据证明可安全恢复，最多使用一次现有 revise 工具创建有明确修订关联的接续；request_key 固定为 blocked-recovery-源任务编号。'
+        '不通过新建独立任务、换设备或重新打开源任务绕过限制。原消息与约束继续有效，不能把诊断排队说成已经修好。'
+        '缺失外部授权、用户决策或不可获取的必要资料才在本对话简短说明所需输入；其余继续自主核对。'
+        '源任务保持真实 blocked 状态，接续仍失败时记录证据并停止自动重试；诊断任务本身不再触发诊断。'
+        'requirements_excerpted/result_excerpted 为真时先查完整文本，执行者自检与文件数量不等于你已验收。\n'
+        +json.dumps({'controller_id':agent['id'],'events':events,'recovery':recovery,
+                    'project_context':context['project_context'],'conversation_brief':context['conversation_brief'],
+                    'current_conversation':_current_room_context(db,task,events)},ensure_ascii=False,separators=(',',':'))
+        +'\n末尾追加 <hub-reflection>{"outcome":"review","summary":"实际诊断与处置",'
+          '"worked":"已验证事实","failed":"仍有阻碍","next_time":"具体后续"}</hub-reflection>。'
+          '如实诊断完成不等于原工作完成，不假报已解决。')
+
+
+def require_blocked_diagnosis_action(db,source,action,target_id=None):
+    """Call inside the mutation transaction, after existing idempotency replay."""
+    if source.get('work_stage')!=DIAGNOSIS_STAGE:
+        return
+    from .execution_leases import ExecutionConflict
+    from .repository import Repository
+    from .task_resubmissions import blocked_recovery_snapshot
+    if action!='revise':
+        raise ExecutionConflict('阻塞诊断只能核对并修订关联的原工作，不能另建独立工作绕过恢复检查')
+    record=db.execute('SELECT * FROM hub_blocked_diagnostics WHERE controller_task_id=?',(source['id'],)).fetchone()
+    if not record or target_id!=record['source_task_id']:
+        raise ExecutionConflict('阻塞诊断只能处理本轮明确关联的源任务')
+    if db.execute('SELECT 1 FROM hub_task_amendments WHERE source_task_id=?',(source['id'],)).fetchone():
+        raise ExecutionConflict('本轮阻塞诊断已安排一次接续，不得重复自动尝试')
+    recovery=blocked_recovery_snapshot(Repository(db),target_id)
+    if not recovery['eligible'] or recovery['successors']:
+        raise ExecutionConflict('原执行退出、版本或后继工作需要核对，禁止自动重放')
 
 
 def delivery_summary_context(db, task, agent):
@@ -319,6 +428,7 @@ def delivery_summary_prompt(db, task, agent):
         '逐项对照源任务 acceptance_requirements，说明哪些要求有证据满足、哪些尚缺核验或未完成。'
         '结果和建议均为执行者报告，并非自动验收。只看到文件数量或自检文字，不得声称已亲自核验画面、尺寸或风格。'
         '已上传文件不等于整个项目完成。要求有截取时明确不能确认被截取的要求，勿声称全部验收通过。'
+        'result_excerpted=true 表示结果正文也有节选，完整限制可能在未展示部分，不能把未展示当作没有限制。'
         '用任务编号关联成果；缺少文件时明确当前只有文字报告。链接使用已有 task_link，勿输出本机路径。'
         '这是只读汇总，不委派、不修改、不重新执行、不读取全量附件；当前运行状态优先于旧事件状态。'
         '结合 current_conversation 中的当前工作、明确修订接续与用户最新纠正：旧轮结果不代表最新要求已经完成；'

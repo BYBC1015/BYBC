@@ -6,7 +6,7 @@ import pytest
 from test_mobile_composer_browser import live_hub  # noqa: F401
 from test_workspace_attachments_browser import DOCUMENT,PNG,request_key
 from test_workspace_shell_browser import login_page
-from workspace_fixture import seed_workspace
+from workspace_fixture import seed_workspace, original_tasks
 
 playwright=pytest.importorskip('playwright.sync_api')
 
@@ -89,7 +89,7 @@ def test_expired_login_keeps_attachments_and_recovers_stream_without_reload(live
             # survived the session replacement and CSRF rotation in another tab.
             page.locator('[data-ws-send]').click()
             page.wait_for_function("document.querySelector('[data-ws-input]').value===''")
-            created=[task for task in repo.list_tasks(data['project']['id']) if task['description']==description]
+            created=[task for task in original_tasks(repo, data['project']['id']) if task['description']==description]
             assert len(created)==1
             attachments=repo.list_task_attachments(data['project']['id'],created[0]['id'])
             assert {item['sha256'] for item in attachments}=={hashlib.sha256(PNG).hexdigest(),hashlib.sha256(DOCUMENT).hexdigest()}

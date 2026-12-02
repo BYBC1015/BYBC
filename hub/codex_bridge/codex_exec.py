@@ -34,6 +34,9 @@ class CodexExecResult:
     token_usage: dict[str, int] | None = None
     protocol_complete: bool = False
     provider_rejection: dict | None = None
+    # False overrides even an integer parent exit code when descendants may
+    # still be running. None preserves legacy normal-exit compatibility.
+    execution_stopped: bool | None = None
 
     @property
     def summary(self) -> str:
@@ -85,6 +88,7 @@ class CodexExecRunner:
             if len(message) > 100000:
                 message = message[:80000] + '\n[中段较长，完整结果见输出文件]\n' + message[-20000:]
             payload.update(ok=result.ok, returncode=result.returncode,
+                           execution_stopped=result.execution_stopped,
                            last_message=message,
                            error=self._redact(result.error)[:4000], output_path=str(result.output_path))
             usage = normalize_token_usage(result.token_usage)
@@ -116,7 +120,8 @@ class CodexExecRunner:
                         stdout='', stderr='', last_message=cached.get('last_message') or '',
                         output_path=Path(cached.get('output_path') or self._output_path(project_slug, prompt_path)),
                         error=cached.get('error') or '', token_usage=normalize_token_usage(cached.get('token_usage')),
-                        provider_rejection=cached.get('provider_rejection'))
+                        provider_rejection=cached.get('provider_rejection'),
+                        execution_stopped=cached.get('execution_stopped'))
                 result = self._run(project_slug, project_path, prompt_path, prompt,
                     execution_preferences, image_paths, execution_context, cancel_event,
                     project_session=session, progress_callback=progress_callback)
@@ -131,7 +136,7 @@ class CodexExecRunner:
                         last_message=self._redact(result.last_message)[:262144],
                         error=self._redact(result.error)[:65536], output_path=result.output_path,
                         token_usage=result.token_usage, thread_token_usage=cumulative_usage,
-                        provider_rejection=result.provider_rejection)
+                        provider_rejection=result.provider_rejection, execution_stopped=result.execution_stopped)
                 return result
         except ProjectSessionError as exc:
             label = '总控对话' if execution_context.get('execution_route') == 'chat' else '本地工程会话'
@@ -142,9 +147,11 @@ class CodexExecRunner:
                 detail = '\n'.join(part for part in (result.error, label + '暂未继续：' + str(exc)) if part)
                 return CodexExecResult(ok=False, command=result.command, returncode=result.returncode,
                     stdout=result.stdout, stderr=result.stderr, last_message='', output_path=result.output_path,
-                    error=detail, token_usage=None)
+                    error=detail, token_usage=None, execution_stopped=result.execution_stopped)
             return self._failed(command=[], output_path=self._output_path(project_slug, prompt_path),
-                                error=label + '暂未继续：' + str(exc))
+                                error=label + '暂未继续：' + str(exc),
+                                execution_stopped=getattr(exc, 'hub_execution_stopped', False),
+                                returncode=getattr(exc, 'hub_returncode', None))
 
     def _run(
         self,
@@ -290,12 +297,16 @@ class CodexExecRunner:
                 last_message=read_text_if_exists(output_path),
                 output_path=output_path,
                 error=detail,
+                execution_stopped=getattr(exc, 'hub_execution_stopped', False) is True,
             )
         except OSError as exc:
+            unstarted = getattr(exc, 'hub_execution_stopped', False) is True
             return self._failed(
                 command=command,
                 output_path=output_path,
-                error=f"Codex exec could not start: {exc}",
+                error=("Codex exec could not start: " if unstarted else
+                       "Codex exec process status could not be confirmed: ") + str(exc),
+                execution_stopped=unstarted,
             )
 
         last_message = read_text_if_exists(output_path)
@@ -307,7 +318,7 @@ class CodexExecRunner:
         elif "blocked by policy" in (completed.stderr or "").casefold():
             self._write_diagnostic(output_path, "A command was blocked by policy; inspect the task reflection.", completed.stderr)
         return CodexExecResult(
-            ok=completed.returncode == 0,
+            ok=completed.returncode == 0 and getattr(completed, 'hub_execution_stopped', None) is not False,
             command=command,
             returncode=completed.returncode,
             stdout=completed.stdout or "",
@@ -317,6 +328,7 @@ class CodexExecRunner:
             error=error,
             token_usage=usage_from_jsonl(completed.stdout),
             protocol_complete=bool(getattr(completed, 'hub_protocol_complete', True)),
+            execution_stopped=getattr(completed, 'hub_execution_stopped', None),
         )
 
     @staticmethod
@@ -350,14 +362,17 @@ class CodexExecRunner:
         if cancel_event.is_set():
             if on_unstarted:
                 on_unstarted()
-            return subprocess.CompletedProcess(command, -1, '', 'ERROR: Hub 已撤销本次执行许可，工作进程未启动。')
+            completed = subprocess.CompletedProcess(command, -1, '', 'ERROR: Hub 已撤销本次执行许可，工作进程未启动。')
+            completed.hub_execution_stopped = True
+            return completed
         options = dict(process_options)
         if os.name != 'nt':
             options['start_new_session'] = True
         try:
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        text=True, encoding='utf-8', errors='replace', **options)
-        except OSError:
+        except OSError as exc:
+            exc.hub_execution_stopped = True  # Popen did not create a process.
             if on_unstarted:
                 on_unstarted()
             raise
@@ -371,12 +386,15 @@ class CodexExecRunner:
                     tree_stopped = self._stop_owned_process_tree(process)
                     stdout, stderr = process.communicate(timeout=10)
                     if expired and not cancelled:
-                        raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+                        failure = subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+                        failure.hub_execution_stopped = tree_stopped and type(process.returncode) is int
+                        raise failure
                     detail = ('本次 CLI 及其子进程已停止。' if tree_stopped else
                               '本次 CLI 已停止，子进程状态需核对；不会重跑任务。')
                     completed = subprocess.CompletedProcess(command, process.returncode or -1, stdout,
                         (stderr or '') + '\nERROR: Hub 已明确撤销本次执行许可，' + detail)
                     completed.hub_protocol_complete = False
+                    completed.hub_execution_stopped = tree_stopped and type(process.returncode) is int
                     return completed
                 try:
                     stdout, stderr = process.communicate(input=first_input,
@@ -392,14 +410,17 @@ class CodexExecRunner:
         if cancel_event.is_set():
             if on_unstarted:
                 on_unstarted()
-            return subprocess.CompletedProcess(command, -1, '', 'ERROR: Hub 已撤销本次执行许可，工作进程未启动。')
+            completed = subprocess.CompletedProcess(command, -1, '', 'ERROR: Hub 已撤销本次执行许可，工作进程未启动。')
+            completed.hub_execution_stopped = True
+            return completed
         options = dict(process_options)
         if os.name != 'nt':
             options['start_new_session'] = True
         try:
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        text=True, encoding='utf-8', errors='replace', **options)
-        except OSError:
+        except OSError as exc:
+            exc.hub_execution_stopped = True  # Popen did not create a process.
             if on_unstarted:
                 on_unstarted()
             raise
@@ -476,15 +497,20 @@ class CodexExecRunner:
                 thread.join(timeout=2)
             stdout, stderr = ''.join(stdout_parts), ''.join(stderr_parts)
             if event_errors:
+                event_errors[0].hub_execution_stopped = tree_stopped if cancelled or expired else None
+                event_errors[0].hub_returncode = process.returncode
                 raise event_errors[0]
             if expired and not cancelled:
-                raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+                failure = subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+                failure.hub_execution_stopped = tree_stopped and type(process.returncode) is int
+                raise failure
             if cancelled:
                 detail = ('本次 CLI 及其子进程已停止。' if tree_stopped else
                           '本次 CLI 已停止，子进程状态需核对；不会重跑任务。')
                 stderr += '\nERROR: Hub 已明确撤销本次执行许可，' + detail
                 completed = subprocess.CompletedProcess(command, process.returncode or -1, stdout, stderr)
                 completed.hub_protocol_complete = False
+                completed.hub_execution_stopped = tree_stopped and type(process.returncode) is int
                 return completed
             completed = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
             completed.hub_protocol_complete = not read_errors and not any(thread.is_alive() for thread in readers)
@@ -526,16 +552,18 @@ class CodexExecRunner:
         return output_dir / project_slug / f"{prompt_path.stem}-{stamp}-last-message.md"
 
     @staticmethod
-    def _failed(command: list[str], output_path: Path, error: str) -> CodexExecResult:
+    def _failed(command: list[str], output_path: Path, error: str, *,
+                execution_stopped: bool | None = True, returncode: int | None = None) -> CodexExecResult:
         return CodexExecResult(
             ok=False,
             command=command,
-            returncode=None,
+            returncode=returncode,
             stdout="",
             stderr="",
             last_message="",
             output_path=output_path,
             error=error,
+            execution_stopped=execution_stopped,
         )
 
 

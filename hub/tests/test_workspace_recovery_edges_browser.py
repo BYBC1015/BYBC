@@ -3,7 +3,7 @@ import pytest
 
 from test_mobile_composer_browser import live_hub  # noqa: F401
 from test_workspace_shell_browser import login_page
-from workspace_fixture import seed_workspace
+from workspace_fixture import seed_workspace, original_tasks
 
 playwright = pytest.importorskip('playwright.sync_api')
 
@@ -135,7 +135,7 @@ def test_slow_local_enqueue_locks_accepted_input_before_it_can_be_overwritten(li
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.evaluate('window.__releaseEnqueue()')
             playwright.expect(page.locator('.ws-message-user [data-ws-message-body]', has_text=message)).to_have_count(1)
-            assert len([task for task in repo.list_tasks(data['project']['id']) if task['description']==message]) == 1
+            assert len([task for task in original_tasks(repo, data['project']['id']) if task['description']==message]) == 1
         finally:
             browser.close()
 

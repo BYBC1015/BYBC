@@ -31,6 +31,23 @@ def enabled(db, project_id):
     return bool(db.execute("SELECT 1 FROM hub_agents WHERE project_id=? AND role_key='controller'", (project_id,)).fetchone())
 
 
+def _availability_fallback(reason):
+    """Reject explicit availability excuses, without claiming semantic routing.
+
+    The controller still classifies the actual deliverable. This narrow check
+    catches a stated busy/offline/config/quota reason, while allowing a genuine
+    gap explanation to explicitly say those reasons are *not* the cause.
+    """
+    for clause in re.split(r'[，,。；;\n]', reason):
+        if re.search(r'不因|并非|不是|无关|不构成|不能(?:因|因为|以)|不应(?:因|因为|以)', clause):
+            continue
+        if re.search(r'忙碌|没空|忙不过来|正在忙|离线|未上线|不在线|已暂停|未绑定'
+                     r'|缺(?:少)?配置|额度不足|无额度|没有额度|并发已满'
+                     r'|(?:专业人员|负责人|工程师|制作师|总监|锦衣卫|编导).{0,8}忙', clause):
+            return True
+    return False
+
+
 def resolve_owner(db, project_id, work_type, target, fallback_reason=''):
     if not isinstance(work_type, str) or work_type not in ROLES or work_type == 'controller':
         raise ValueError('请按具体交付选择 work_type：' + ' / '.join(key for key in ROLES if key != 'controller'))
@@ -38,6 +55,8 @@ def resolve_owner(db, project_id, work_type, target, fallback_reason=''):
         raise ValueError('fallback_reason 必须是最多 500 字的文本')
     if work_type == 'general_support' and (not isinstance(fallback_reason, str) or not 10 <= len(fallback_reason.strip()) <= 500):
         raise ValueError('救火队员接手需说明其他专业职责为何均不适用（fallback_reason）；离线、忙碌和缺配置不属于职责空缺')
+    if work_type == 'general_support' and _availability_fallback(fallback_reason):
+        raise ValueError('专业人员忙碌、离线、缺配置或额度不足不属于职责空缺；请保留专业负责人，fallback_reason 仅说明实际能力缺口')
     row = db.execute('SELECT id,active,device_id FROM hub_agents WHERE project_id=? AND role_key=?', (project_id, work_type)).fetchone()
     if not row:
         raise ValueError('该专业尚未配置负责人，请补充分工；不能因缺配置把专业工作转给救火队员')
@@ -60,7 +79,9 @@ def previous_work(db, project_id, room_id, work_key, fingerprint, owner, work_ty
     if not isinstance(work_key, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{8,120}', work_key):
         raise ValueError('每项交付必须提供稳定的 work_key（8–120 位）；重试与后续对话保持不变，修改用 revise')
     row = db.execute('''SELECT * FROM hub_work_assignments WHERE project_id=?
-        AND (work_key=? OR (conversation_id=? AND content_hash=?)) ORDER BY id LIMIT 1''', (project_id, work_key, room_id, fingerprint)).fetchone()
+        AND (work_key=? OR (conversation_id=? AND content_hash=?))
+        ORDER BY CASE WHEN work_key=? THEN 0 ELSE 1 END,id LIMIT 1''',
+        (project_id, work_key, room_id, fingerprint, work_key)).fetchone()
     if not row:
         return None
     if row['conversation_id'] != room_id:

@@ -54,12 +54,15 @@ def test_completion_receipt_is_immediate_idempotent_hidden_and_no_summary_loop(r
     assert repo.connection.execute('SELECT COUNT(*) FROM hub_completion_events').fetchone()[0]==1
 
 
-def test_blocked_and_review_results_merge_pending_same_room_without_losing_sources(repo,lease_task):
+def test_blocked_diagnosis_and_review_summary_remain_separate_without_losing_sources(repo,lease_task):
     d=lease_task;finish(repo,d,status='blocked');d2=another(repo,d);finish(repo,d2)
-    assert len(summaries(repo))==1 and len(notices(repo))==1
-    events=followups.summary_events(repo.connection,summaries(repo)[0]['id'])
-    assert [e['source_task_id'] for e in events]==[d['task']['id'],d2['task']['id']]
-    assert events[0]['status']=='blocked' and '阻碍' in notices(repo)[0]['body_markdown']
+    diagnoses=[dict(row) for row in repo.connection.execute("SELECT * FROM tasks WHERE work_stage='blocked_diagnosis'")]
+    assert len(summaries(repo))==len(diagnoses)==1 and len(notices(repo))==2
+    assert diagnoses[0]['controller_read_only']==0 and summaries(repo)[0]['controller_read_only']==1
+    blocked=followups.summary_events(repo.connection,diagnoses[0]['id'])
+    reviewed=followups.summary_events(repo.connection,summaries(repo)[0]['id'])
+    assert [e['source_task_id'] for e in blocked+reviewed]==[d['task']['id'],d2['task']['id']]
+    assert blocked[0]['status']=='blocked' and '阻碍' in notices(repo)[0]['body_markdown']
     assert repo.get_task(d['task']['id'])['status']=='blocked'
 
 

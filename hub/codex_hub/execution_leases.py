@@ -149,6 +149,9 @@ class ExecutionStore:
                     pass  # A confirmed exit permits the same task to acquire a new generation.
                 elif latest['state'] == 'completed' and task['status_version'] > latest['task_version']:
                     pass  # A later explicit task reopen permits a new generation.
+                elif (latest['state'] == 'stopped' and task['status'] == 'open'
+                      and task['status_version'] > latest['task_version']):
+                    pass  # Exit was confirmed before the explicit reopen.
                 else:
                     raise ExecutionConflict('此前执行仍持有凭据或结果不确定，等待核对；不会自动接管。')
             generation = (latest['generation'] if latest else 0) + 1
@@ -198,9 +201,22 @@ class ExecutionStore:
     def renew(self, task_id, device_id, generation, run_key):
         with self.transaction():
             task, record = self._fenced(task_id, device_id, generation, run_key)
-            if (record['state'] not in {'prepared','running'} or task['status_version'] != record['task_version']
-                    or task['status'] in {'done','cancelled'}):
+            expected_status = {'prepared': {'open', 'claimed'}, 'running': {'in_progress'},
+                               'uncertain': {'blocked'}}
+            if (task['status'] not in expected_status.get(record['state'], set())
+                    or task['status_version'] != record['task_version']):
                 raise ExecutionConflict('任务已改变或本次执行正在等待核对。')
+            if record['state'] == 'uncertain':
+                # Only the original, still-live executor can restore this lease.
+                # Expiry never grants a new start or a device takeover. Preserve
+                # a human blocker entered after reconciliation even when its
+                # status string (and therefore legacy status_version) is equal.
+                if task['result_summary'] != record['detail']:
+                    raise ExecutionConflict('等待核对期间任务说明已更新，不能自动恢复执行。')
+                detail = '原执行连接已恢复，继续同一执行；未重新启动或转交工作。'
+                updated = self.repo.update_task_status(task_id, 'in_progress', detail, execution_fenced=True)
+                self.db.execute("UPDATE hub_task_executions SET state='running',task_version=?,detail=? WHERE id=?",
+                                (updated['status_version'], detail, record['id']))
             self.db.execute('UPDATE hub_task_executions SET lease_until=? WHERE id=?',
                             (self.clock() + self.lease_seconds, record['id']))
             return self._reply(task_id, latest_execution(self.db, task_id))
@@ -212,8 +228,8 @@ class ExecutionStore:
             if record['state'] in {'completed','yielded','stopped'}: return self._reply(task_id,record)
             if task['status'] not in {'done','cancelled'}:
                 raise ExecutionConflict('任务仍可执行，不能仅凭请求释放运行资源')
-            self.db.execute("UPDATE hub_task_executions SET state='stopped',completed_at=?,detail=? WHERE id=?",
-                            (self.clock(),'原执行器确认进程已经退出，保留用户结束状态。',record['id']))
+            self.db.execute("UPDATE hub_task_executions SET state='stopped',completed_at=?,task_version=?,detail=? WHERE id=?",
+                            (self.clock(),task['status_version'],'原执行器确认进程已经退出，保留用户结束状态。',record['id']))
             return self._reply(task_id,latest_execution(self.db,task_id))
 
     def reconcile(self, task_id, device_id):
@@ -268,6 +284,8 @@ class ExecutionStore:
             if (record['state'] not in {'running','uncertain'} or task['status_version'] != record['task_version']
                     or task['status'] not in {'in_progress','blocked'}):
                 raise ExecutionConflict('任务已取消、结束或被更新；迟到结果保留本地，不覆盖当前状态。')
+            if record['state'] == 'uncertain' and task['result_summary'] != record['detail']:
+                raise ExecutionConflict('等待核对期间任务说明已更新；迟到结果保留本地，不覆盖当前状态。')
             from .execution_progress import clear_progress
             from .controller_capacity import may_defer, defer_rejection, successful_run
             record_execution_usage(self.db,record['id'],token_usage,self.clock())

@@ -263,17 +263,24 @@ class InstantChat:
     def decorate(self, db, user_id, row):
         progress=db.execute('SELECT stage FROM hub_instant_progress WHERE turn_id=?',(row['id'],)).fetchone()
         stage=progress['stage'] if progress else 'thinking'
-        if row['state']=='running':
+        late_receipt_until=None
+        if row['state']=='running' or (row['state']=='interrupted' and row['error']==STALE_CONNECTION):
             job=db.execute('''SELECT j.device_id,j.claim,t.touched FROM hub_instant_device_jobs j
                 JOIN hub_instant_turns t ON t.id=j.turn_id WHERE j.turn_id=?''',(row['id'],)).fetchone()
-            if job and job['claim'] is None:
+            if row['state']=='interrupted' and job and job['claim'] is not None:
+                from .instant_openai import IMAGE_TIMEOUT
+                # Only this expired original claim can still receive a late terminal update.
+                # Fixed server deadline (milliseconds), never extended by browser reads/reloads.
+                until=job['touched']+max(IMAGE_TIMEOUT,self.settings.server_ai_request_timeout_seconds)+120+600
+                if until>time.time():late_receipt_until=int(until*1000)
+            elif row['state']=='running' and job and job['claim'] is None:
                 stage='queued' if self.device_online(db,job['device_id']) else 'waiting_device'
-            elif job and job['touched']<time.time()-self.settings.server_ai_request_timeout_seconds-30:
+            elif row['state']=='running' and job and job['touched']<time.time()-self.settings.server_ai_request_timeout_seconds-30:
                 stage='reconnecting'
         return {**dict(row), 'attachments': [self.attachments.public(item)
                 for item in self.attachments.for_turn(db, user_id, row['id'])],
                 'outputs':[self.attachments.public(item) for item in self.attachments.outputs(db,user_id,row['id'])],
-                'stage':stage}
+                'stage':stage,'late_receipt_until':late_receipt_until}
 
     def turn(self, repo, user_id, key):
         with repo.connection:

@@ -106,10 +106,11 @@ def test_timeout_after_actual_project_activity_preserves_cause_and_does_not_repl
     result = execute(config, process, chat(tmp_path))
     assert not result.ok and result.returncode is None
     assert 'timed out after 1800 seconds' in result.error
-    assert '项目执行结果不明确' in result.error
+    assert '退出状态尚未确认' in result.error and result.execution_stopped is False
     receipt = json.loads(Path(chat(tmp_path)['receipt_path']).read_text(encoding='utf-8'))
     assert 'timed out after 1800 seconds' in receipt['error']
     assert 'token_usage' not in receipt
+    assert receipt['execution_stopped'] is False
     assert not execute(config, process, chat(tmp_path, 'do-not-repeat')).ok
     assert len(process.calls) == 1
 

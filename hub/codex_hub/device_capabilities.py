@@ -34,6 +34,8 @@ def load_device_capabilities(data_dir: Path, device_ids: Iterable[int]) -> dict[
             if path.stat().st_size > 256_000:
                 continue
             value = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(value, dict):
+                continue
             clean = normalize_device_capabilities(value)
             clean["received_at"] = str(value.get("received_at") or "")
             values[int(device_id)] = clean

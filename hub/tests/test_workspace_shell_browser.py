@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 from test_mobile_composer_browser import live_hub  # noqa: F401
-from workspace_fixture import seed_workspace
+from workspace_fixture import seed_workspace, original_tasks
 
 playwright = pytest.importorskip('playwright.sync_api')
 OUTPUT = Path(__file__).resolve().parents[2] / 'output/hub-workspace-shell-20261027'
@@ -49,13 +49,13 @@ def test_workspace_identity_inspector_markdown_and_actual_dispatch(live_hub, rep
             assert checked_identities(page) == [str(data['controller']['id'])]
             initial_draft = '查看身份时，保留这份正在编写的工作草稿。'
             page.locator('[data-ws-input]').fill(initial_draft)
-            before_tasks = len(repo.list_tasks(data['project']['id']))
+            before_tasks = len(original_tasks(repo, data['project']['id']))
             avatar = dock.locator(f'[data-ws-agent="{data["engineer"]["id"]}"]')
             avatar.click()
             playwright.expect(page.locator(f'[data-ws-agent-panel="{data["engineer"]["id"]}"]')).to_be_visible()
             assert page.locator('[data-ws-input]').input_value() == initial_draft
             assert checked_identities(page) == [str(data['controller']['id'])]
-            assert len(repo.list_tasks(data['project']['id'])) == before_tasks
+            assert len(original_tasks(repo, data['project']['id'])) == before_tasks
             if width < 1200:
                 assert page.locator('[data-ws-inspector]').evaluate('el => el.contains(document.activeElement)')
                 page.keyboard.press('Escape')
@@ -136,7 +136,7 @@ def test_workspace_identity_inspector_markdown_and_actual_dispatch(live_hub, rep
             page.screenshot(path=str(OUTPUT / f'workspace-{width}.png'))
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
-            created = [task for task in repo.list_tasks(data['project']['id']) if task['description'] == description]
+            created = [task for task in original_tasks(repo, data['project']['id']) if task['description'] == description]
             assert len(created) == 1
             assert created[0]['assigned_agent_id'] == data['reviewer']['id']
             assert created[0]['assigned_device_id'] == data['connection']['id']
@@ -147,7 +147,7 @@ def test_workspace_identity_inspector_markdown_and_actual_dispatch(live_hub, rep
             page.locator('[data-ws-input]').fill('第二次派单使用新的请求编号，继续在这场对话工作。')
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
-            subsequent = [task for task in repo.list_tasks(data['project']['id']) if task['description'].startswith('第二次派单')]
+            subsequent = [task for task in original_tasks(repo, data['project']['id']) if task['description'].startswith('第二次派单')]
             assert len(subsequent) == 1
             assert subsequent[0]['conversation_id'] == data['conversation_id']
             assert page.locator('[data-ws-input]').input_value() == ''
@@ -158,7 +158,7 @@ def test_workspace_identity_inspector_markdown_and_actual_dispatch(live_hub, rep
             new_key = page.locator('[data-ws-dispatch] [name="request_key"]').input_value()
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
-            started = [task for task in repo.list_tasks(data['project']['id']) if task['description'] == '开始一个全新的网页测试工作对话。']
+            started = [task for task in original_tasks(repo, data['project']['id']) if task['description'] == '开始一个全新的网页测试工作对话。']
             assert len(started) == 1 and started[0]['conversation_id'] != data['conversation_id']
             page.locator('[data-ws-new-work]').click()
             assert page.locator('[data-ws-input]').input_value() == ''
@@ -166,7 +166,7 @@ def test_workspace_identity_inspector_markdown_and_actual_dispatch(live_hub, rep
             page.locator('[data-ws-input]').fill('第二个全新工作应建立另一场对话。')
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
-            started_again = [task for task in repo.list_tasks(data['project']['id']) if task['description'] == '第二个全新工作应建立另一场对话。']
+            started_again = [task for task in original_tasks(repo, data['project']['id']) if task['description'] == '第二个全新工作应建立另一场对话。']
             assert len(started_again) == 1 and started_again[0]['conversation_id'] != started[0]['conversation_id']
             assert_composer_visible(page, 960)
             assert not errors

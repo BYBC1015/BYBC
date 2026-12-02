@@ -69,7 +69,9 @@ class DurableTaskPool:
         if lane not in {'controller','worker'}:raise ValueError('Unknown execution lane')
         self.lane=lane
         self.wakeup=threading.Event()
-        self.executor=ThreadPoolExecutor(max_workers=self.capacity+(1 if lane=='controller' else 0),thread_name_prefix='hub-task')
+        # Two bounded foreground replies remain independent of ordered writers
+        # and the single background delivery-summary slot.
+        self.executor=ThreadPoolExecutor(max_workers=self.capacity+(3 if lane=='controller' else 0),thread_name_prefix='hub-task')
         self.runners={};self.metadata={};self.active={};self.retry_after={};self.runner_factory=runner_factory or self._runner
         root=config.state_path.parent/('controller-task-runs' if lane=='controller' else 'task-runs')
         for path in root.glob('*/task.json'):
@@ -96,6 +98,12 @@ class DurableTaskPool:
         runner._next_capability_report=float('inf')
         client.pending_task_ids=lambda:{int(r['task_id']) for r in runner.state.task_deliveries.values() if isinstance(r.get('task_id'),int)}
         return runner
+
+    @staticmethod
+    def _controller_slot(task):
+        if not task.get('controller_read_only'):
+            return 'write'
+        return 'summary' if task.get('work_stage') == 'delivery_summary' else 'reply'
 
     def tick(self):
         messages=[]
@@ -135,8 +143,9 @@ class DurableTaskPool:
                 # Priority chooses between independent rooms; it must never
                 # reverse the user's earlier and later instructions in one room.
                 if not read_only and room_heads.get((task['project_slug'],task.get('conversation_id'))) != task_id:continue
-                same_kind=sum(bool(self.metadata[active_id].get('controller_read_only'))==read_only for active_id in self.active)
-                if same_kind >= (1 if read_only else self.capacity):continue
+                slot=self._controller_slot(task)
+                same_kind=sum(self._controller_slot(self.metadata[active_id])==slot for active_id in self.active)
+                if same_kind >= {'write':self.capacity,'reply':2,'summary':1}[slot]:continue
             elif len(self.active)>=self.capacity:break
             try:
                 keys=resource_keys(self.config,task)
@@ -147,7 +156,7 @@ class DurableTaskPool:
                 self.metadata[task_id]=task
                 path=task_config(self.config,task).state_path.parent/'task.json'
                 path.parent.mkdir(parents=True,exist_ok=True)
-                saved={key:task[key] for key in ('id','project_id','project_slug','assigned_agent_id','assigned_agent_kind','assigned_device_id','conversation_id','execution_mode','resource_keys_json','execution_route','execution_route_reason','controller_read_only') if key in task}
+                saved={key:task[key] for key in ('id','project_id','project_slug','assigned_agent_id','assigned_agent_kind','assigned_device_id','conversation_id','execution_mode','resource_keys_json','execution_route','execution_route_reason','controller_read_only','work_stage') if key in task}
                 temp=path.with_suffix('.tmp');temp.write_text(json.dumps(saved),encoding='utf-8');temp.replace(path)
                 future=self.executor.submit(runner.process_once)
             except Exception as exc:

@@ -3,6 +3,26 @@ from codex_hub.agents import AgentStore
 from codex_hub.repository import utc_now
 
 
+def original_tasks(repo, project_id):
+    """Count original work separately from explicitly mapped read-only replies.
+
+    Unmapped extra tasks remain visible to assertions, so duplicate dispatches
+    or orphan helpers cannot pass by being silently filtered out.
+    """
+    tasks = repo.list_tasks(project_id)
+    indexed = {task['id']:task for task in tasks}
+    replies = set()
+    for row in repo.connection.execute('''SELECT r.* FROM hub_controller_message_responses r
+        JOIN tasks t ON t.id=r.source_task_id WHERE t.project_id=? AND r.reply_task_id!=r.source_task_id''', (project_id,)):
+        source, reply = indexed[row['source_task_id']], indexed[row['reply_task_id']]
+        assert source['created_by_user_id'] and not reply['created_by_user_id']
+        assert reply['controller_read_only']==1 and reply['work_stage']=='message_response'
+        assert (reply['assigned_agent_id'],reply['conversation_id'])==(source['assigned_agent_id'],source['conversation_id'])
+        assert not repo.list_task_attachments(project_id,reply['id'])
+        replies.add(reply['id'])
+    return [task for task in tasks if task['id'] not in replies]
+
+
 def seed_workspace(repo, *, room_messages=75, legacy_entries=0, attachments=0, engineer_name="工程师"):
     connection = repo.create_device(label="测试执行连接 · 无工作进程")
     project = repo.create_project(slug="workspace-team", name="网页协作工作区", created_by_device_id=connection["id"])

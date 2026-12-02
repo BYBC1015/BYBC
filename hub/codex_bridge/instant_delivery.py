@@ -113,11 +113,20 @@ class Delivery:
 
 
 async def recover_deliveries(client,root,active):
-    for path in list(Path(root).glob('*/delivery.json'))[:32]:
+    # Persisting an attempted journal updates its mtime. Oldest-first sweeps rotate
+    # past blocked receipts instead of repeatedly selecting the same first 32.
+    candidates=[]
+    for path in Path(root).glob('*/delivery.json'):
+        try:candidates.append((path.stat().st_mtime_ns,str(path),path))
+        except OSError:continue
+    attempted=0
+    for _,__,path in sorted(candidates):
+        if attempted>=32:break
         try:
             data=json.loads(path.read_text(encoding='utf-8'))
             if data['turn_id'] in active:continue
             delivery=Delivery(client,root,path=path)
+            attempted+=1
             delivery.interrupted()
             await delivery.flush()
         except (OSError,ValueError,KeyError,TypeError):

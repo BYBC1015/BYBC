@@ -2,13 +2,14 @@
 import base64
 import hashlib
 import json
+import re
 from pathlib import Path
 import time
 
 import pytest
 from test_mobile_composer_browser import live_hub  # noqa: F401
 from test_workspace_shell_browser import login_page, assert_composer_visible
-from workspace_fixture import seed_workspace
+from workspace_fixture import seed_workspace, original_tasks
 
 playwright = pytest.importorskip('playwright.sync_api')
 OUTPUT = Path(__file__).resolve().parents[2] / 'output/hub-workspace-attachments-20261027'
@@ -72,7 +73,7 @@ def test_attachment_error_retry_actual_dispatch_and_file_only(live_hub, repo, wi
             page.screenshot(path=str(OUTPUT / f'attachments-draft-{width}.png'))
 
             # A real failed response must leave browser-owned File objects usable.
-            before_count = len(repo.list_tasks(data['project']['id']))
+            before_count = len(original_tasks(repo, data['project']['id']))
             page.route('**/workspace-dispatch', lambda route: route.fulfill(status=503,
                 content_type='text/html', body='<span data-ws-dispatch-error>测试连接暂不可用，请重试。</span>'), times=1)
             page.locator('[data-ws-send]').click()
@@ -82,11 +83,11 @@ def test_attachment_error_retry_actual_dispatch_and_file_only(live_hub, repo, wi
             playwright.expect(page.locator('[data-ws-attachment]')).to_have_count(2)
             wait_failed_attempt_settled(page, submission_key)
             playwright.expect(page.locator('[data-ws-send]')).to_be_enabled()
-            assert len(repo.list_tasks(data['project']['id'])) == before_count
+            assert len(original_tasks(repo, data['project']['id'])) == before_count
 
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
-            created = [task for task in repo.list_tasks(data['project']['id']) if task['description'].replace('\r\n', '\n') == description]
+            created = [task for task in original_tasks(repo, data['project']['id']) if task['description'].replace('\r\n', '\n') == description]
             assert len(created) == 1 and created[0]['assigned_agent_id'] == data['controller']['id']
             received = repo.list_task_attachments(data['project']['id'], created[0]['id'])
             assert len(received) == 2
@@ -111,10 +112,10 @@ def test_attachment_error_retry_actual_dispatch_and_file_only(live_hub, repo, wi
             picker.set_input_files({'name':'只有附件.txt', 'mimeType':'text/plain', 'buffer':b'file-only work input'})
             assert page.locator('[data-ws-input]').input_value() == ''
             playwright.expect(page.locator('[data-ws-send]')).to_be_enabled()
-            count = len(repo.list_tasks(data['project']['id']))
+            count = len(original_tasks(repo, data['project']['id']))
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
-            assert len(repo.list_tasks(data['project']['id'])) == count + 1
+            assert len(original_tasks(repo, data['project']['id'])) == count + 1
             playwright.expect(page.get_by_role('link', name='只有附件.txt', exact=False)).to_be_visible()
             assert not script_errors
         finally:
@@ -198,11 +199,11 @@ def test_attachment_unknown_response_ime_multiagent_and_compact_height(live_hub,
             page.locator(f'[data-ws-recipient][value="{data["reviewer"]["id"]}"]').check()
             assert '离线' in page.locator('.ws-recipient-menu').inner_text()
             page.locator('[data-ws-recipient-toggle]').click()
-            count = len(repo.list_tasks(data['project']['id']))
+            count = len(original_tasks(repo, data['project']['id']))
             page.locator('[data-ws-input]').focus()
             page.locator('[data-ws-input]').dispatch_event('compositionstart')
             page.keyboard.press('Control+Enter')
-            assert len(repo.list_tasks(data['project']['id'])) == count
+            assert len(original_tasks(repo, data['project']['id'])) == count
             page.locator('[data-ws-input]').dispatch_event('compositionend')
             original_key = request_key(page)
 
@@ -218,7 +219,7 @@ def test_attachment_unknown_response_ime_multiagent_and_compact_height(live_hub,
             page.route('**/workspace-dispatch', unknown_reply, times=1)
             page.keyboard.press('Control+Enter')
             playwright.expect(page.locator('[data-ws-dispatch-error]')).to_contain_text('未确认任务已安排')
-            assert len(repo.list_tasks(data['project']['id'])) == count + 2
+            assert len(original_tasks(repo, data['project']['id'])) == count + 2
             assert request_key(page) == original_key
             playwright.expect(page.locator('[data-ws-attachment]')).to_have_count(1)
             assert page.locator('[data-ws-input]').input_value() == description
@@ -236,11 +237,11 @@ def test_attachment_unknown_response_ime_multiagent_and_compact_height(live_hub,
                 const {job}=await CodexWorkspaceStore.read(`${s.user}.${s.project}.${s.conversation}`);
                 return await job.payload.files[0].file.text();
             }""") == 'reference data'
-            assert len(repo.list_tasks(data['project']['id'])) == count + 2
+            assert len(original_tasks(repo, data['project']['id'])) == count + 2
             page.unroute('**/workspace-dispatch/*')
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-receipt-check]').click()
-            created = [task for task in repo.list_tasks(data['project']['id']) if task['description'].replace('\r\n', '\n') == description]
+            created = [task for task in original_tasks(repo, data['project']['id']) if task['description'].replace('\r\n', '\n') == description]
             assert len(created) == 2
             assert {task['assigned_agent_id'] for task in created} == {data['controller']['id'], data['reviewer']['id']}
             first = repo.list_task_attachments(data['project']['id'], created[0]['id'])
@@ -265,20 +266,20 @@ def test_pending_unreceived_upload_restores_original_order_and_resumes_same_key(
             ]
             page.locator('[data-ws-attachment-input]').set_input_files(original)
             key = request_key(page)
-            count = len(repo.list_tasks(data['project']['id']))
+            count = len(original_tasks(repo, data['project']['id']))
             page.route('**/workspace-dispatch', lambda route: route.abort(), times=1)
             page.locator('[data-ws-send]').click()
             playwright.expect(page.locator('[data-ws-pending]')).to_be_visible()
             wait_failed_attempt_settled(page, key)
-            assert any(text in page.locator('[data-ws-pending-message]').inner_text()
-                       for text in ('暂未查到完成记录', '暂时无法确认发送结果'))
-            assert len(repo.list_tasks(data['project']['id'])) == count
+            playwright.expect(page.locator('[data-ws-pending-message]')).to_contain_text(
+                re.compile('暂未查到完成记录|暂时无法确认发送结果'))
+            assert len(original_tasks(repo, data['project']['id'])) == count
             # Reload automatically resumes the explicitly submitted queue with
             # the original byte order and request key; no re-selection is needed.
             page.reload()
             page.wait_for_url('**/conversations/*')
             playwright.expect(page.locator('[data-ws-input]')).to_have_value('')
-            tasks = repo.list_tasks(data['project']['id'])
+            tasks = original_tasks(repo, data['project']['id'])
             assert len(tasks) == count + 1
             task = max(tasks, key=lambda item:item['id'])
             delivered = repo.list_task_attachments(data['project']['id'], task['id'])
@@ -310,7 +311,7 @@ def test_slow_receipt_keeps_uncertain_attachments_locked_until_lookup_settles(li
             page.locator('[data-ws-input]').fill('等待收据期间保留附件，恢复后只安排一次。')
             page.locator('[data-ws-attachment-input]').set_input_files(original)
             key = request_key(page)
-            count = len(repo.list_tasks(data['project']['id']))
+            count = len(original_tasks(repo, data['project']['id']))
 
             def observe(request):
                 if '/workspace-dispatch' in request.url:
@@ -345,7 +346,7 @@ def test_slow_receipt_keeps_uncertain_attachments_locked_until_lookup_settles(li
             assert during['attempted'] is True and during['ownerHeld'] is True
             assert [item['name'] for item in during['files']] == [item['name'] for item in original]
             assert [item['bytes'] for item in during['files']] == [list(item['buffer']) for item in original]
-            assert len(repo.list_tasks(data['project']['id'])) == count
+            assert len(original_tasks(repo, data['project']['id'])) == count
             assert sum(event.get('method') == 'POST' for event in events) == 1
 
             route = held.pop()
@@ -357,7 +358,7 @@ def test_slow_receipt_keeps_uncertain_attachments_locked_until_lookup_settles(li
             playwright.expect(page.locator('[data-ws-pending-message]')).to_contain_text('暂未查到完成记录')
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
-            tasks = repo.list_tasks(data['project']['id'])
+            tasks = original_tasks(repo, data['project']['id'])
             assert len(tasks) == count + 1
             task = max(tasks, key=lambda item:item['id'])
             delivered = repo.list_task_attachments(data['project']['id'], task['id'])
@@ -419,7 +420,7 @@ def test_attachment_retry_after_login_in_another_tab_keeps_files(live_hub, repo)
             playwright.expect(page.locator('[data-ws-attachment]')).to_have_count(1)
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
-            created = [task for task in repo.list_tasks(data['project']['id']) if task['description'] == '会话轮换后重试原附件工作。']
+            created = [task for task in original_tasks(repo, data['project']['id']) if task['description'] == '会话轮换后重试原附件工作。']
             assert len(created) == 1
             assert len(repo.list_task_attachments(data['project']['id'], created[0]['id'])) == 1
 
@@ -434,7 +435,7 @@ def test_attachment_retry_after_login_in_another_tab_keeps_files(live_hub, repo)
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
             assert page.locator('[data-ws-dispatch] [name="_csrf"]').input_value() == new_token
-            created = [task for task in repo.list_tasks(data['project']['id']) if task['description'] == '首次发送遇到旧登录凭据也可以恢复。']
+            created = [task for task in original_tasks(repo, data['project']['id']) if task['description'] == '首次发送遇到旧登录凭据也可以恢复。']
             assert len(created) == 1 and len(repo.list_task_attachments(data['project']['id'], created[0]['id'])) == 1
         finally:
             browser.close()
@@ -465,7 +466,7 @@ def test_file_selected_before_deferred_workspace_script_is_adopted(live_hub, rep
             assert page.locator('[data-ws-input]').input_value() == '页面刚出现时选中的文件仍应交给执行者。'
             with page.expect_navigation(wait_until='domcontentloaded'):
                 page.locator('[data-ws-send]').click()
-            created = [task for task in repo.list_tasks(data['project']['id'])
+            created = [task for task in original_tasks(repo, data['project']['id'])
                        if task['description'] == '页面刚出现时选中的文件仍应交给执行者。']
             assert len(created) == 1
             assert repo.list_task_attachments(data['project']['id'], created[0]['id'])[0]['original_filename'] == '启动期间选择.txt'

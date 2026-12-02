@@ -25,6 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
 from .config import Settings
+from .filesystem_paths import resolved_path_within
 from .agent_workspace import build_agent_workspace
 from .agents import AgentStore
 from .agent_routes import register_agent_routes
@@ -2263,7 +2264,7 @@ async def store_attachment_file(
     target = settings.files_dir / relpath
     resolved = target.resolve()
     files_root = settings.files_dir.resolve()
-    if files_root not in resolved.parents:
+    if not resolved_path_within(resolved, files_root):
         raise HTTPException(status_code=400, detail="invalid file path")
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
@@ -2319,7 +2320,7 @@ def safe_content_type(value: str | None) -> str:
 def remove_stored_attachment(request: Request, stored: dict[str, Any]) -> None:
     path = (get_settings(request).files_dir / stored["stored_relpath"]).resolve()
     files_root = get_settings(request).files_dir.resolve()
-    if files_root in path.parents and path.is_file():
+    if resolved_path_within(path, files_root) and path.is_file():
         path.unlink()
 
 
@@ -2331,7 +2332,7 @@ def attachment_file_response(
 ) -> FileResponse:
     files_root = get_settings(request).files_dir.resolve()
     path = (files_root / attachment["stored_relpath"]).resolve()
-    if files_root not in path.parents or not path.is_file():
+    if not resolved_path_within(path, files_root) or not path.is_file():
         raise HTTPException(status_code=404, detail="attachment file not found")
     attachment_media_type = media_type_for(attachment)
     media_type = (

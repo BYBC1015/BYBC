@@ -40,9 +40,15 @@ def handoff_context(db, task):
         item['question']=item['question'][:800];item['answer']=item['answer'][:1600]
         item['excerpted']=len(row['question'])>800 or len(row['answer'])>1600
         history.append(item)
+    description = original['description'] if original else ''
+    excerpted = len(description) > 3000
+    if excerpted:
+        marker = '\n[中间要求已节选；完整要求见 task_id，未展示不等于已核验]\n'
+        description = description[:3000 - 2000 - len(marker)] + marker + description[-2000:]
     return {'task_id':original_id,'max_rounds':controller['handoff_round_limit'] if controller else 2,
             'rounds':history,'total_rounds':len(rows),'is_reply_task':bool(reply),
-            'original_brief':{'title':original['title'],'description':original['description'][:3000]} if reply else {},
+            'original_brief':{'title':original['title'],'description':description,
+                              'description_excerpted':excerpted} if reply and original else {},
             'coordination_state':task.get('coordination_state','ready')}
 
 

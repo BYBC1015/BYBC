@@ -60,8 +60,16 @@ def read_execution_completion(path: Path, execution: dict) -> dict | None:
         if path.stat().st_size > 512_000:
             return None
         data = json.loads(path.read_text(encoding='utf-8'))
-        if (data.get('generation') != execution.get('generation') or data.get('run_key') != execution.get('run_key')
+        stopped = data.get('execution_stopped')
+        code = data.get('returncode')
+        if (type(data.get('generation')) is not int or type(execution.get('generation')) is not int
+                or data['generation'] <= 0 or data['generation'] != execution['generation']
+                or not isinstance(data.get('run_key'), str) or not data['run_key']
+                or data['run_key'] != execution.get('run_key')
                 or type(data.get('ok')) is not bool or 'returncode' not in data
+                or (stopped is not None and type(stopped) is not bool) or stopped is False
+                or (type(code) is not int and not (code is None and stopped is True and data['ok'] is False))
+                or (data['ok'] and data['returncode'] != 0)
                 or not isinstance(data.get('last_message'), str) or not isinstance(data.get('error'), str)):
             return None
         return data

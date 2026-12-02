@@ -10,6 +10,48 @@ from .agents import now
 from .execution_leases import latest_execution
 
 
+def blocked_recovery_snapshot(repo, task_id):
+    """Evidence for diagnosis; this function never opens or repeats a task."""
+    db = repo.connection
+    task = repo.get_task(task_id)
+    if not task:
+        return {'source_task_id': task_id, 'eligible': False, 'reason': 'missing_task'}
+    run = latest_execution(db, task_id)
+    root = task_id
+    visited = set()
+    for _ in range(32):
+        if root in visited:
+            return {'source_task_id': task_id, 'eligible': False, 'reason': 'revision_cycle'}
+        visited.add(root)
+        prior = db.execute('''SELECT target_task_id FROM hub_task_amendments
+            WHERE next_task_id=? AND target_task_id!=next_task_id ORDER BY id LIMIT 1''', (root,)).fetchone()
+        if not prior:
+            break
+        root = prior['target_task_id']
+        ancestor=repo.get_task(root)
+        if not ancestor or (ancestor['project_id'],ancestor['conversation_id'])!=(task['project_id'],task['conversation_id']):
+            return {'source_task_id':task_id,'eligible':False,'reason':'revision_scope_mismatch'}
+    else:
+        return {'source_task_id': task_id, 'eligible': False, 'reason': 'revision_depth_limit'}
+    successors = [dict(row) for row in db.execute('''SELECT t.id,t.status FROM hub_task_amendments a
+        JOIN tasks t ON t.id=a.next_task_id WHERE a.target_task_id=? AND a.next_task_id!=a.target_task_id
+        ORDER BY t.id DESC LIMIT 8''', (task_id,))]
+    confirmed = bool(run and run['state'] in {'completed', 'stopped'})
+    current = bool(run and run['task_version'] == task['status_version'])
+    active_successors = bool(db.execute('''SELECT 1 FROM hub_task_amendments a JOIN tasks t ON t.id=a.next_task_id
+        WHERE a.target_task_id=? AND a.next_task_id!=a.target_task_id
+          AND (t.status IN ('open','claimed','in_progress') OR EXISTS (
+            SELECT 1 FROM hub_task_executions e WHERE e.task_id=t.id AND e.state IN ('running','uncertain')
+              AND e.generation=(SELECT MAX(generation) FROM hub_task_executions WHERE task_id=t.id)))
+        LIMIT 1''',(task_id,)).fetchone())
+    return {'source_task_id': task_id, 'root_task_id': root, 'task_status': task['status'],
+            'generation': run['generation'] if run else None, 'execution_state': run['state'] if run else None,
+            'exit_confirmed': confirmed, 'task_version_matches': current, 'successors': successors,
+            'eligible': task['status'] == 'blocked' and confirmed and current and not active_successors,
+            'reason': 'ready_for_diagnosis' if task['status']=='blocked' and confirmed and current and not active_successors
+                      else 'original_execution_or_successor_requires_reconciliation'}
+
+
 def initialize_resubmission_schema(db):
     db.execute('''CREATE TABLE IF NOT EXISTS hub_task_resubmissions (
         source_task_id INTEGER PRIMARY KEY REFERENCES tasks(id),

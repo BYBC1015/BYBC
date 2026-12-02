@@ -74,9 +74,13 @@ def test_pool_preserves_room_order_before_spawning_but_prioritizes_other_rooms(c
         return runner
 
     pool = DurableTaskPool(config, ControllerApi(client, headers), lane="controller", capacity=2, runner_factory=factory)
-    tasks = (first, later, question, other)
+    mapping = repo.connection.execute('SELECT reply_task_id FROM hub_controller_message_responses WHERE source_task_id=?',
+                                      (later['id'],)).fetchone()
+    quick = repo.get_task(mapping['reply_task_id'])
+    assert quick['work_stage'] == 'message_response' and quick['controller_read_only'] == 1
+    tasks = (first, later, question, other, quick)
     try:
-        until(pool, lambda: all((tmp_path / f'{task["id"]}.started').exists() for task in (first, question, other)))
+        until(pool, lambda: all((tmp_path / f'{task["id"]}.started').exists() for task in (first, question, other, quick)))
         assert later["id"] not in created
         assert created.index(other["id"]) < created.index(first["id"])
         assert not (tmp_path / f'{later["id"]}.started').exists()
@@ -84,7 +88,11 @@ def test_pool_preserves_room_order_before_spawning_but_prioritizes_other_rooms(c
             (tmp_path / f'{task["id"]}.release').touch()
         until(pool, lambda: all(repo.get_task(task["id"])["status"] == "review" for task in tasks))
         assert created.index(first["id"]) < created.index(later["id"])
-        assert len(created) == len(set(created)) == 4
+        assert set(created) == {task['id'] for task in tasks}
+        assert len(created) == len(set(created)) == 5
+        assert {row['task_id']:row['runs'] for row in repo.connection.execute(
+            'SELECT task_id,COUNT(*) AS runs FROM hub_task_executions GROUP BY task_id')} == {
+                task['id']:1 for task in tasks}
     finally:
         for task in tasks:
             (tmp_path / f'{task["id"]}.release').touch()

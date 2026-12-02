@@ -168,7 +168,11 @@ def test_running_same_room_work_does_not_delay_readonly_followup(client,repo,lea
         api.pending_task_ids=lambda:{int(r['task_id']) for r in runner.state.task_deliveries.values()}
         return runner
     pool=DurableTaskPool(config,ControllerApi(client,headers),lane='controller',capacity=2,runner_factory=factory)
-    all_tasks=(first,normal,other,readonly)
+    response=repo.connection.execute('SELECT reply_task_id FROM hub_controller_message_responses WHERE source_task_id=?',
+                                     (normal['id'],)).fetchone()
+    quick=repo.get_task(response['reply_task_id'])
+    assert quick['id']!=normal['id'] and quick['work_stage']=='message_response'
+    all_tasks=(first,normal,other,readonly,quick)
     try:
         until(pool,lambda:all((tmp_path/f'{t["id"]}.started').exists() for t in (first,other,readonly)))
         assert not (tmp_path/f'{normal["id"]}.started').exists()
@@ -182,7 +186,8 @@ def test_running_same_room_work_does_not_delay_readonly_followup(client,repo,lea
         assert repo.get_task(first['id'])['status']=='in_progress'
         for task in all_tasks:(tmp_path/f'{task["id"]}.release').touch()
         until(pool,lambda:all(repo.get_task(t['id'])['status']=='review' for t in all_tasks))
-        assert repo.connection.execute('SELECT COUNT(*) FROM hub_task_executions').fetchone()[0]==4
+        executions=repo.connection.execute('SELECT task_id,COUNT(*) AS runs FROM hub_task_executions GROUP BY task_id').fetchall()
+        assert {r['task_id']:r['runs'] for r in executions}=={t['id']:1 for t in all_tasks}
     finally:
         for task in all_tasks:(tmp_path/f'{task["id"]}.release').touch()
         pool.close()

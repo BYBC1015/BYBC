@@ -99,6 +99,8 @@ def revise_task(repo, source, device_id, payload):
         if previous:
             db.execute('INSERT INTO hub_task_amendment_requests VALUES (?,?,?)',(source['id'],key,previous['id']))
             return dict(previous)
+        from .completion_followups import require_blocked_diagnosis_action
+        require_blocked_diagnosis_action(db, source, 'revise', target_id)
         target=repo.get_task(target_id)
         if not target or target['project_id']!=source['project_id'] or target['conversation_id']!=source['conversation_id'] or target_id==source['id']:
             raise ValueError('只能调整当前对话内明确的已有工作')

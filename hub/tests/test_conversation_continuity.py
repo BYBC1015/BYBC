@@ -33,13 +33,18 @@ def test_original_brief_user_corrections_and_documents_survive_recent_task_evict
     first = user_turn(repo, team, text='请理解会议资料，准备延展四个大屏设计', files=[upload()])
     repo.update_task_status(first['id'], 'review', '总体交付：美丽、宜居、创新、韧性四张大屏。文明和智慧是两套参考。')
     room = first['conversation_id']
+    updates = []
     for index in range(12):
         current = user_turn(repo, team, text=f'追加第{index}条：所有大屏不出现具体城市地标', room=room, suffix=str(index))
+        updates.append(current)
     future = user_turn(repo, team, text='未来轮次不能混入正在处理的用户指令', room=room, suffix='future')
     context = conversation_brief(repo.connection, current)
     assert context['initial_requirement']['task_id'] == first['id']
     assert '四张大屏' in context['initial_requirement']['prior_understanding']
-    assert context['user_updates'][-1]['task_id'] == current['id'] - 1
+    assert [item['task_id'] for item in context['user_updates']] == [item['id'] for item in updates[-9:-1]]
+    reply_ids = {row[0] for row in repo.connection.execute(
+        'SELECT reply_task_id FROM hub_controller_message_responses WHERE reply_task_id!=source_task_id')}
+    assert reply_ids and not reply_ids.intersection(item['task_id'] for item in context['user_updates'])
     assert '不出现具体城市地标' in context['user_updates'][-1]['user_request']
     assert '未来轮次' not in json.dumps(context, ensure_ascii=False)
     assert context['reference_files'][0]['filename'] == 'meeting.pdf'

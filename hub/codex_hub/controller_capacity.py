@@ -172,11 +172,14 @@ def may_defer(db, task, record, proof, token_usage):
         EXISTS(SELECT 1 FROM hub_execution_progress WHERE execution_id=? AND assistant_text!='')
         OR EXISTS(SELECT 1 FROM hub_task_artifacts WHERE task_id=? AND generation=?)
         OR EXISTS(SELECT 1 FROM hub_task_handoffs WHERE task_id=? AND generation=?)
+        OR EXISTS(SELECT 1 FROM hub_task_handoffs h JOIN entries e ON e.id=h.answer_entry_id
+            WHERE e.task_id=?)
         OR EXISTS(SELECT 1 FROM hub_agent_dispatches WHERE project_id=? AND request_key GLOB ?)
         OR EXISTS(SELECT 1 FROM hub_task_amendments WHERE source_task_id=?)
+        OR EXISTS(SELECT 1 FROM hub_model_policy_events WHERE actor=?)
         OR EXISTS(SELECT 1 FROM hub_execution_usage WHERE execution_id=? AND output_tokens>0)''',
-        (record['id'], task['id'], record['generation'], task['id'], record['generation'], task['project_id'],
-         f"delegate:{task['id']}:*", task['id'], record['id'])).fetchone()[0]
+        (record['id'], task['id'], record['generation'], task['id'], record['generation'], task['id'],
+         task['project_id'], f"delegate:{task['id']}:*", task['id'], f"controller-task:{task['id']}", record['id'])).fetchone()[0]
     return not effect
 
 
