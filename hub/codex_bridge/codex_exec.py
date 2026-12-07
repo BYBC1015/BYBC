@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import time
 import json
 import re
@@ -376,7 +377,8 @@ class CodexExecRunner:
             if on_unstarted:
                 on_unstarted()
             raise
-        with process:
+        cleanup_deferred = False
+        try:
             deadline = time.monotonic() + timeout
             first_input = prompt
             while True:
@@ -384,7 +386,31 @@ class CodexExecRunner:
                 expired = time.monotonic() >= deadline
                 if cancelled or expired:
                     tree_stopped = self._stop_owned_process_tree(process)
-                    stdout, stderr = process.communicate(timeout=10)
+                    try:
+                        stdout, stderr = process.communicate(timeout=10)
+                    except subprocess.TimeoutExpired as exc:
+                        # A descendant can retain the pipes even after its parent
+                        # exits. Popen.__exit__ closes those pipes and waits, so it
+                        # must not run on this caller after the bounded drain fails.
+                        self._defer_process_cleanup(process)
+                        cleanup_deferred = True
+                        stdout = exc.stdout or ''
+                        stderr = exc.stderr or ''
+                        if isinstance(stdout, bytes):
+                            stdout = stdout.decode('utf-8', errors='replace')
+                        if isinstance(stderr, bytes):
+                            stderr = stderr.decode('utf-8', errors='replace')
+                        detail = '输出回收超时，进程树退出尚未确认；不会重跑任务。'
+                        if cancelled:
+                            completed = subprocess.CompletedProcess(command, process.poll() or -1, stdout,
+                                stderr + '\nERROR: Hub 已明确撤销本次执行许可，' + detail)
+                            completed.hub_protocol_complete = False
+                            completed.hub_execution_stopped = False
+                            return completed
+                        failure = subprocess.TimeoutExpired(command, timeout, output=stdout,
+                            stderr=stderr + '\nERROR: ' + detail)
+                        failure.hub_execution_stopped = False
+                        raise failure from exc
                     if expired and not cancelled:
                         failure = subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
                         failure.hub_execution_stopped = tree_stopped and type(process.returncode) is int
@@ -404,6 +430,23 @@ class CodexExecRunner:
                     # communicate retains its input/output buffers across timeouts;
                     # retry without resending stdin and without blocking on reads.
                     first_input = None
+        finally:
+            if not cleanup_deferred:
+                process.__exit__(*sys.exc_info())
+
+    @staticmethod
+    def _defer_process_cleanup(process):
+        # Own only this process's remaining I/O cleanup. Never publish an exit
+        # receipt, release an execution lease, or restart work from this thread.
+        def reap():
+            try:
+                try:
+                    process.communicate()
+                finally:
+                    process.__exit__(None, None, None)
+            except (OSError, ValueError):
+                pass
+        threading.Thread(target=reap, name='hub-cli-drain', daemon=True).start()
 
     def _run_streaming(self, command, prompt, timeout, process_options, cancel_event,
                        on_unstarted, progress_callback, event_callback=None):
