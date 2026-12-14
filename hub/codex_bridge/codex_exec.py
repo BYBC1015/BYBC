@@ -573,6 +573,10 @@ class CodexExecRunner:
         return re.sub(r'\b(?:sk-[A-Za-z0-9_-]{10,}|eyJ[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+){1,2})\b', '[REDACTED]', text)
 
     def _safe_error_detail(self, stderr: str) -> str:
+        from .model_errors import model_startup_reason
+        reason = model_startup_reason(stderr)
+        if reason:
+            return reason
         # CLI stderr also echoes the task prompt. Only surface final error lines,
         # rather than copying private task context or startup warnings into Hub.
         lines = [line.strip()[6:].strip() for line in stderr.splitlines() if line.strip().upper().startswith("ERROR:")]

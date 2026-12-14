@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timezone
 
 from .device_capabilities import load_device_capabilities
-from .model_catalog import MODEL_ID_RE, EFFORTS
+from .model_catalog import MODEL_ID_RE, EFFORTS, preferred_model
 from .controller_followups import is_read_only_followup
 
 
@@ -130,6 +130,21 @@ def task_choice(db, task_id):
     return json.loads(row['selection_json']) if row else None
 
 
+def _preferred_effort(task, controller):
+    task = task or {}
+    text = (task.get('description') or task.get('title') or '').strip()
+    if task.get('controller_read_only') or is_read_only_followup(text) or text.rstrip('。！？!?') in {'收到', '你好', '谢谢'}:
+        return 'medium'
+    if not controller and any(word in text for word in ('制作批次', '绿幕换景', 'FX首批制作', '批次执行区')):
+        return 'xhigh'
+    if any(word in text for word in ('重大故障', '复杂架构')):
+        return 'max'
+    if any(word in text for word in ('疑难诊断', '复杂诊断', '深度优化', '深度审查', '架构设计', '复杂故障',
+                                      '连续失败', '参考冲突', '复杂画面异常', '极高')):
+        return 'xhigh'
+    return 'high'
+
+
 def select_model(db, agent, data_dir, requested=None, *, task=None):
     policy = agent_policy(db, agent['id'])
     models = available_models(data_dir, agent.get('device_id'), db, agent.get('project_id'))
@@ -151,6 +166,23 @@ def select_model(db, agent, data_dir, requested=None, *, task=None):
         return {**choice, 'source': 'controller', 'policy_revision': policy['revision']}
     if policy['model']:
         return {**checked(policy), 'source': 'controller', 'policy_revision': policy['revision']}
+    preferred = preferred_model(models)
+    if preferred:
+        target = _preferred_effort(task, agent.get('kind') == 'controller')
+        supported = {e['reasoningEffort'] for e in preferred['supportedReasoningEfforts']}
+        order = {
+            'medium': ('medium', 'high', 'xhigh'),
+            'high': ('high', 'medium', 'xhigh'),
+            'xhigh': ('xhigh', 'high', 'medium'),
+            'max': ('max', 'xhigh', 'high', 'medium'),
+        }[target]
+        effort = next(e for e in order if e in supported)
+        reason = f'按任务选择 GPT-6.3 Astra {target}。'
+        if effort != target:
+            reason += f'设备未上报该档位，使用 {effort}。'
+        return {**checked({'model': preferred['model'], 'reasoning_effort': effort, 'reason': reason}),
+                'source': 'default_policy', 'policy_revision': policy['revision']}
+    # Preserve routing on older devices that cannot run the preferred model.
     # This default is an explicit preference rule, not a claim that an LLM evaluated this task.
     preferences = [('gpt-6.1-sol', 'medium'), ('gpt-6-sol', 'medium'), ('gpt-5.6-sol', 'high'), ('gpt-6-astra', 'medium')]
     reason = '默认偏好策略；总控可按工作需要调整，用户可手动指定。'

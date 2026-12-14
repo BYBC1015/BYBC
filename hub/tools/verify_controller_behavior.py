@@ -31,6 +31,7 @@ from codex_hub.config import Settings
 from codex_hub.db import connect_database, initialize_schema
 from codex_hub.execution_leases import ExecutionStore
 from codex_hub.main import create_app
+from codex_hub.model_catalog import PREFERRED_CODEX_MODEL
 from codex_hub.repository import Repository
 from codex_bridge.agent_runtime import extract_reflection
 from codex_bridge.agent_worker import controller_config
@@ -88,8 +89,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--evidence-dir', required=True, type=Path)
-    parser.add_argument('--model', default='gpt-6-astra')
-    parser.add_argument('--effort', choices=['medium', 'high'], default='medium')
+    parser.add_argument('--model', default=PREFERRED_CODEX_MODEL)
+    parser.add_argument('--effort', choices=['medium', 'high', 'xhigh', 'max'], default='high')
     parser.add_argument('--scenarios', type=int, choices=[1, 2, 3, 4], default=3)
     parser.add_argument('--continue-run', type=Path, help='Resume this isolated fixture, never a production database')
     parser.add_argument('--start-scenario', type=int, choices=[1, 2, 3, 4], default=1)

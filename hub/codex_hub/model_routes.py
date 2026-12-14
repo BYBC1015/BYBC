@@ -2,6 +2,7 @@
 from fastapi import Form, HTTPException, Request
 
 from .agents import AgentStore
+from .model_catalog import LEGACY_PREFERENCES, MODEL_GUIDANCE, preferred_model
 from .execution_leases import ExecutionConflict, require_execution_fence
 from .model_policy import agent_policy, available_models, save_policy, task_choice, select_model, freeze_choice
 
@@ -58,7 +59,7 @@ def register_model_routes(app):
                 'task': {k: task[k] for k in ('id', 'title', 'priority')},
                 'task_description': task.get('description', '')[:3000],
                 'executor': {k: agent[k] for k in ('name', 'job')},
-                'preferences': ['GPT-6.1 series when reported', 'GPT-5.6 high', 'GPT-6 medium', 'GPT-6 high', 'Controller: GPT-6 Astra medium/high/xhigh'],
+                'preferences': [MODEL_GUIDANCE] if preferred_model(models) else LEGACY_PREFERENCES,
                 'instruction': '逐任务评估类型、难度、风险和成本；不要给同一身份的所有任务机械地选择相同模型。'}
 
     @app.post('/api/projects/{slug}/tasks/{task_id}/model-plan')

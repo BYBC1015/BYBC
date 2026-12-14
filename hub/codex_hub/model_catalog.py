@@ -9,6 +9,21 @@ from typing import Any
 
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
+PREFERRED_CODEX_MODEL = "gpt-6.3-astra"
+LEGACY_PREFERENCES = ['GPT-6.1 series when reported', 'GPT-5.6 high', 'GPT-6 medium',
+                      'GPT-6 high', 'Controller: GPT-6 Astra medium/high/xhigh']
+MODEL_GUIDANCE = (
+    "总控和执行均优先选择 GPT-6.3 Astra（gpt-6.3-astra）。简短查询用 medium，"
+    "常规工作用 high，复杂诊断、深度审查和 PrivateServer 制作批次用 xhigh，"
+    "重大故障或复杂架构按需使用 max。只选择设备上报的型号和档位。"
+)
+
+
+def preferred_model(models):
+    """Only use the 6.3 policy on devices reporting a usable execution level."""
+    return next((row for row in models if row["model"] == PREFERRED_CODEX_MODEL
+                 and any(e["reasoningEffort"] in {"medium", "high", "xhigh"}
+                         for e in row["supportedReasoningEfforts"])), None)
 
 
 def normalize_provider_health(payload: Any) -> dict[str, Any]:

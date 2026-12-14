@@ -108,6 +108,7 @@ def discover_codex_catalog(
     cli_path: str | Path | None = None,
     codex_home: str | Path | None = None,
     timeout_seconds: float = 8,
+    *, execution_cli: bool = False,
 ) -> dict[str, Any]:
     """Read the target desktop's catalog; use model/list if no valid cache exists.
 
@@ -115,6 +116,17 @@ def discover_codex_catalog(
     replace the desktop's catalog with that unrelated CLI's smaller model list.
     The provider rereads the cache every five minutes to pick up desktop updates.
     """
+    if execution_cli:
+        # A desktop cache can expose models rejected by this CLI/account. Query
+        # the exact executor, without a model turn or fallback to another CLI.
+        unavailable = normalize_codex_catalog({"source": "unavailable"})
+        executable = resolve_codex_cli_path(cli_path) if cli_path else None
+        if executable:
+            try:
+                return _read_app_server_catalog(executable, timeout_seconds)
+            except (OSError, ValueError, RuntimeError, TimeoutError, subprocess.SubprocessError):
+                pass
+        return unavailable
     directory = Path(codex_home or os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     cache_path = directory / "models_cache.json"
     cached = normalize_codex_catalog({"source": "unavailable"})
@@ -145,11 +157,13 @@ class CodexModelCatalogProvider:
     def __init__(
         self, cli_path: str | Path | None = None, codex_home: str | Path | None = None,
         ttl_seconds: float = 300, timeout_seconds: float = 8,
+        *, execution_cli: bool = False,
     ):
         self.cli_path = cli_path
         self.codex_home = codex_home
         self.ttl_seconds = ttl_seconds
         self.timeout_seconds = timeout_seconds
+        self.execution_cli = execution_cli
         self._catalog: dict[str, Any] | None = None
         self._refreshed_at = 0.0
         self._lock = threading.Lock()
@@ -157,8 +171,9 @@ class CodexModelCatalogProvider:
     def get_catalog(self) -> dict[str, Any]:
         with self._lock:
             if self._catalog is None or time.monotonic() - self._refreshed_at >= self.ttl_seconds:
-                discovered = discover_codex_catalog(self.cli_path, self.codex_home, self.timeout_seconds)
-                if discovered["models"] or self._catalog is None:
+                options = {"execution_cli": True} if self.execution_cli else {}
+                discovered = discover_codex_catalog(self.cli_path, self.codex_home, self.timeout_seconds, **options)
+                if self.execution_cli or discovered["models"] or self._catalog is None:
                     self._catalog = discovered
                 self._refreshed_at = time.monotonic()
             return self._catalog

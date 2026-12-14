@@ -32,6 +32,9 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 DEFAULT_UIA_OPERATION_TIMEOUT_SECONDS = 5.0
 WINDOW_TITLE_TIMEOUT_MS = 250
 CODEX_MODEL_LABELS = {
+    "gpt-6.3-astra": "6.3 Astra",
+    "gpt-6.2-astra": "6.2 Astra",
+    "gpt-6.2-sol": "6.2 Sol",
     "gpt-6-astra": "6 Astra",
     "gpt-6-sol": "6 Sol",
     "gpt-6-luna": "6 Luna",
@@ -550,9 +553,15 @@ def _check_runtime_action_allowed() -> None:
         raise UIAutomationTimeoutError("Codex 模型设置已超时，停止后续操作")
 
 
-def _runtime_option_name_matches(value: str, option_label: str) -> bool:
+def _runtime_label(value: str) -> str:
+    # Catalog display names can use GPT-6.3-Astra while the picker uses 6.3 Astra.
     name = re.sub(r"^gpt[- ]?", "", _normalize_uia_name(value).casefold())
-    target = re.sub(r"^gpt[- ]?", "", _normalize_uia_name(option_label).casefold())
+    return re.sub(r"(?<=\d)-(?=astra\b|sol\b)", " ", name)
+
+
+def _runtime_option_name_matches(value: str, option_label: str) -> bool:
+    name = _runtime_label(value)
+    target = _runtime_label(option_label)
     if name == target:
         return True
     if target in {"ultra", "极高 更快消耗使用额度".casefold()}:
@@ -581,7 +590,7 @@ def _wait_for_runtime_button_name(
 
 
 def _codex_model_button_name_matches(value: str, expected_label: str) -> bool:
-    name = _normalize_uia_name(value).casefold()
+    name = _runtime_label(value)
     if expected_label not in CODEX_MODEL_LABELS.values():
         return _runtime_option_name_matches(name, expected_label)
     detected = next(
@@ -619,8 +628,9 @@ def _reasoning_button_name_matches(value: str, effort: str) -> bool:
                "max": ("max", "最高"), "ultra": ("ultra", "极高 更快消耗使用额度")}
     # Match a whole suffix, so 高 cannot also mean 最高/极高, nor xhigh
     # accidentally accept Ultra. Closed 26.924 buttons expose distinct labels.
-    return any(name.casefold().endswith(" " + label.casefold())
-               for label in aliases.get(effort, ()))
+    matches = [(len(label), level) for level, labels in aliases.items() for label in labels
+               if name.casefold().endswith(" " + label.casefold())]
+    return bool(matches) and max(matches)[1] == effort
 
 
 def _uia_control_is_selected(control) -> bool | None:

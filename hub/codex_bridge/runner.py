@@ -244,7 +244,8 @@ class BridgeRunner:
         self._attachment_previews = AttachmentPreviewCache()
         self._capability_lock = threading.Lock()
         self._next_capability_report = 0.0
-        self._model_catalog = CodexModelCatalogProvider(cli_path=config.codex_cli_path)
+        self._model_catalog = CodexModelCatalogProvider(cli_path=config.codex_cli_path,
+            execution_cli=config.execution_backend == 'codex' and bool(config.auto_execute_codex))
 
     @staticmethod
     def _default_executor(config: BridgeConfig) -> ExecutorProtocol:
